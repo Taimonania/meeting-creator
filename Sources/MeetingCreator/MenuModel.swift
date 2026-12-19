@@ -12,6 +12,8 @@ final class MenuModel {
     var openCount = 0
     var popoverIsOpen = false
     var popoverMaxHeight: CGFloat = 600
+    private(set) var accounts: [MeetingAccount] = []
+    private(set) var activeAccount: MeetingAccount?
     var username: String?
     var displayName: String?
     var restoring = true
@@ -143,68 +145,104 @@ final class MenuModel {
         } catch { notice = Authentication.message(error) }
         Task { [weak self] in
             await self?.restoreSession()
-            await self?.loadPresets()
         }
     }
 
     private func restoreSession() async {
         defer { restoring = false }
         do {
-            let authenticated = try await session()
-            username = authenticated.username
-            displayName = auth?.displayName
-        } catch { /* Silent restoration leaves the sign-in action available. */ }
+            accounts = try auth?.accounts() ?? []
+            guard let auth else { return }
+            let authenticated = try await auth.session(remember: true)
+            try apply(authenticated)
+        } catch { /* Leave the account picker and sign-in available. */ }
+    }
+
+    private func apply(_ authenticated: Session) throws {
+        activeAccount = authenticated.account
+        username = authenticated.username
+        displayName = auth?.displayName
+        presets = try authenticated.store.presets()
     }
 
     private func session() async throws -> Session {
+        try Task.checkCancellation()
         if let fixture {
             guard username != nil else { throw MeetingError.message("Sign in to the fixture account first.") }
             return fixture.session
         }
-        guard let auth else { throw MeetingError.message("MeetingCreator needs its Entra configuration.") }
+        guard let auth, let activeAccount else { throw MeetingError.message("Choose a Microsoft account first.") }
         let current = accountGeneration
-        do { return try await auth.session() }
-        catch {
+        do {
+            let authenticated = try await auth.session(account: activeAccount)
+            guard current == accountGeneration else { throw CancellationError() }
+            try Task.checkCancellation()
+            return authenticated
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
             if current == accountGeneration {
                 username = nil
                 displayName = nil
+                self.activeAccount = nil
                 resetAccountState()
             }
             throw error
         }
     }
 
-    func signIn() async {
+    func signIn(prompt: AccountPrompt? = nil) async {
         await action {
             if let fixture {
                 resetAccountState()
                 username = fixture.session.username
                 displayName = "Alex Beispiel"
-                await loadPresets()
+                presets = try fixture.session.store.presets()
                 return
             }
             if auth == nil { auth = try Authentication() }
-            try await auth?.signIn()
+            guard let auth else { return }
+            let authenticated = try await auth.signIn(prompt: prompt ?? (accounts.isEmpty ? .standard : .selectAccount))
             resetAccountState()
-            let authenticated = try await session()
-            username = authenticated.username
-            displayName = auth?.displayName
-            guard username != nil else { throw MeetingError.message("The Microsoft account could not be read from Keychain.") }
-            await loadPresets()
+            try apply(authenticated)
+            accounts = try auth.accounts()
         }
     }
 
-    func signOut() async {
+    func selectAccount(_ account: MeetingAccount) async {
+        guard account != activeAccount else { return }
         await action {
-            try auth?.signOut()
-            username = nil
-            displayName = nil
+            guard let auth else { return }
+            let authenticated = try await auth.session(account: account, remember: true)
             resetAccountState()
+            try apply(authenticated)
         }
+    }
+
+    func signOut(_ account: MeetingAccount? = nil) async {
+        await action {
+            let target = account ?? activeAccount
+            if let target { try auth?.remove(target) }
+            if target?.selection.accountID == activeAccount?.selection.accountID {
+                username = nil
+                displayName = nil
+                activeAccount = nil
+                resetAccountState()
+            }
+            accounts = try auth?.accounts() ?? []
+        }
+    }
+
+    func accountLabel(_ account: MeetingAccount) -> String {
+        if accounts.filter({ $0.username == account.username }).count > 1 {
+            return "\(account.username) · \(account.selection.tenantID.uuidString.prefix(8))"
+        }
+        return account.username
     }
 
     private func resetAccountState() {
         accountGeneration += 1
+        confirmingSignOut = false
         presets = []
         created = nil
         pending = nil
@@ -239,17 +277,6 @@ final class MenuModel {
         await action {
             created = try await session().service.retryRecording(pending)
             self.pending = nil
-        }
-    }
-
-    private func loadPresets() async {
-        guard username != nil else { return }
-        let current = accountGeneration
-        do {
-            let values = try await session().store.presets()
-            if current == accountGeneration { presets = values }
-        } catch {
-            if current == accountGeneration { notice = Authentication.message(error) }
         }
     }
 

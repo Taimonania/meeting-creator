@@ -5,11 +5,11 @@ import MeetingCore
 enum MCP {
     private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     private static let tools: [[String: Any]] = [
-        tool("search_people", "Find organization directory users before inviting them.", ["query": text], ["query"]),
-        tool("list_presets", "List your local invite presets and their members.", [:], []),
+        tool("search_people", "Find organization directory users before inviting them.", ["query": text, "account": accountProperty], ["query"]),
+        tool("list_presets", "List your local invite presets and their members.", ["account": accountProperty], []),
         tool("create_meeting", "Create a Teams calendar event, send invitations and verify the requested recording settings.",
              ["sentence": ["type": "string", "description": "German meeting sentence. Use instead of title, start, duration, attendees and presets."],
-              "title": text, "start": [
+              "account": accountProperty, "title": text, "start": [
                 "type": "string",
                 "description": "ISO 8601 with an offset, or local HH:mm, tomorrow HH:mm or yyyy-MM-dd HH:mm.",
              ], "duration": ["type": "integer", "minimum": 1, "maximum": 1440, "default": 30],
@@ -22,6 +22,9 @@ enum MCP {
     ]
 
     private static let text: [String: Any] = ["type": "string", "minLength": 1]
+    private static let accountProperty: [String: Any] = [
+        "type": "string", "minLength": 1, "description": "Cached Microsoft 365 UPN. Omit to use the active account.",
+    ]
     private static let stringArray: [String: Any] = ["type": "array", "items": text]
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any],
@@ -81,17 +84,18 @@ enum MCP {
     }
 
     private static func call(_ name: String, _ args: [String: Any]) async throws -> String {
+        let account: String? = if args["account"] != nil { try argument("account", from: args) } else { nil }
         let authentication = try Authentication()
         let data: Data
         switch name {
         case "search_people":
             let query = try argument("query", from: args)
-            data = try await Commands.json(authentication.session().service.search(query))
+            data = try await Commands.json(authentication.session(upn: account).service.search(query))
         case "list_presets":
-            data = try await Commands.json(authentication.session().store.presets())
+            data = try await Commands.json(authentication.session(upn: account).store.presets())
         case "create_meeting":
             let input = try JSONDecoder().decode(CreateInput.self, from: JSONSerialization.data(withJSONObject: args))
-            let result = try await authentication.session().create(input)
+            let result = try await authentication.session(upn: account).create(input)
             data = try Commands.json(result)
         default: throw MeetingError.message("Unknown tool.")
         }

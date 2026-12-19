@@ -224,6 +224,11 @@ struct CreatePanel: View {
     private var sendSummary: some View {
         let people = draft.selection.people
         return VStack(alignment: .leading, spacing: 5) {
+            if let account = model.activeAccount {
+                Label(model.accountLabel(account), systemImage: "person.crop.circle")
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("meeting.summary.sender")
+            }
             if let missing = missingRequirement {
                 Label(missing, systemImage: "info.circle")
                     .foregroundStyle(.secondary)
@@ -632,9 +637,12 @@ struct CreatePanel: View {
                                     people: draft.selection.people, recordingMode: draft.recording == false ? .off : .videoAndTranscript)
         let summary = scheduleSummary
         let opening = model.openCount
+        let senderGeneration = model.accountGeneration
         let sentSentence = sentence
         Task {
+            guard senderGeneration == model.accountGeneration else { return }
             await model.create(outgoing)
+            guard senderGeneration == model.accountGeneration else { return }
             if model.created != nil || model.pending != nil {
                 let count = outgoing.people.count
                 receipt = "\(summary) · \(count) \(count == 1 ? "Einladung" : "Einladungen")"

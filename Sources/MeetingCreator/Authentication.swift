@@ -1,4 +1,5 @@
 import AppKit
+import AuthenticationServices
 import MeetingCore
 @preconcurrency import MSAL
 import SwiftUI
@@ -26,27 +27,32 @@ final class Authentication {
         }
     }
 
-    private typealias SelectedAccount = CachedAccountSelection
+    static var isolatedSpike: Bool {
+        ProcessInfo.processInfo.environment["MEETING_CREATOR_ACCOUNT_SPIKE"] == "1"
+    }
 
-    private let app: MSALPublicClientApplication
-    private let authority: MSALAADAuthority
+    private let cache: MSALAccountCache
+    private let context: AccountContext
     private let configuration: Configuration
-    private let defaults = UserDefaults.standard
-    private var recoveryDisabledKey: String { "\(selectionKey).recoveryDisabled" }
     private(set) var displayName: String?
-    private var generation = 0
-    private static let scopes = ["Calendars.ReadWrite", "OnlineMeetings.ReadWrite", "User.ReadBasic.All"]
 
     init() throws {
         #if DEBUG
         _ = Self.configureDiagnostics
         #endif
         configuration = try Configuration.load()
-        authority = try Self.authority(for: configuration.tenantID)
-        let config = MSALPublicClientApplicationConfig(clientId: configuration.clientID.uuidString.lowercased(),
-            redirectUri: "msauth.com.taimonania.meetingcreator://auth", authority: authority)
-        config.cacheConfig.keychainSharingGroup = "com.taimonania.meetingcreator"
-        app = try MSALPublicClientApplication(configuration: config)
+        cache = try MSALAccountCache(configuration: configuration)
+        let defaults: UserDefaults
+        if Self.isolatedSpike {
+            guard let isolated = UserDefaults(suiteName: "com.taimonania.meetingcreator.account-spike") else {
+                throw MeetingError.message("Could not open the spike preferences.")
+            }
+            defaults = isolated
+        } else {
+            defaults = .standard
+        }
+        context = AccountContext(cache: cache, defaults: defaults,
+                                 clientID: configuration.clientID, tenantID: configuration.tenantID)
     }
 
     #if DEBUG
@@ -64,49 +70,6 @@ final class Authentication {
     }()
     #endif
 
-    private static func authority(for tenantID: UUID?) throws -> MSALAADAuthority {
-        let directory = tenantID?.uuidString.lowercased() ?? "organizations"
-        return try MSALAADAuthority(url: URL(string: "https://login.microsoftonline.com/\(directory)")!)
-    }
-
-    private var selectionKey: String {
-        "selectedAccount.\(configuration.clientID.uuidString).\(configuration.tenantID?.uuidString ?? "organizations")"
-    }
-
-    private var selection: SelectedAccount? {
-        guard let data = defaults.data(forKey: selectionKey) else { return nil }
-        return try? JSONDecoder().decode(SelectedAccount.self, from: data)
-    }
-
-    private func cachedAccount(_ identifier: String) throws -> MSALAccount? {
-        try app.allAccounts().first { $0.identifier == identifier }
-    }
-
-    var username: String? {
-        guard let selection else { return nil }
-        return try? cachedAccount(selection.accountID)?.username
-    }
-
-    // Only migrate an unambiguous MSAL identity; never guess between organizations.
-    private func resolveSelection() throws -> SelectedAccount? {
-        if let selection { return selection }
-        guard !defaults.bool(forKey: recoveryDisabledKey) else { return nil }
-        let candidates = try app.allAccounts().flatMap { account -> [SelectedAccount] in
-            guard let id = account.identifier else { return [] }
-            return (account.tenantProfiles ?? []).compactMap { profile in
-                guard let raw = profile.tenantId, let tenant = UUID(uuidString: raw),
-                      configuration.tenantID == nil || configuration.tenantID == tenant else { return nil }
-                return SelectedAccount(accountID: id, tenantID: tenant)
-            }
-        }
-        return SelectedAccount.recover(candidates, disabled: defaults.bool(forKey: recoveryDisabledKey))
-    }
-
-    private func save(_ selected: SelectedAccount) throws {
-        defaults.set(try JSONEncoder().encode(selected), forKey: selectionKey)
-        defaults.removeObject(forKey: recoveryDisabledKey)
-    }
-
     static func message(_ error: Error) -> String {
         let value = error as NSError
         guard value.domain == MSALErrorDomain else { return error.localizedDescription }
@@ -115,12 +78,155 @@ final class Authentication {
         return "Microsoft sign-in failed (MSAL \(value.code)\(details.isEmpty ? "" : ", " + details)). Check the sign-in or consent prompt."
     }
 
-    func signIn() async throws {
-        generation += 1
+    func accounts() throws -> [MeetingAccount] { try cache.allAccounts() }
+
+    func signIn(prompt: AccountPrompt) async throws -> Session {
+        try await makeSession(context.add(prompt: prompt))
+    }
+
+    func remove(_ account: MeetingAccount) throws {
+        try context.remove(account)
+    }
+
+    func session(upn: String? = nil, account: MeetingAccount? = nil, remember: Bool = false) async throws -> Session {
+        let selected = try account ?? context.resolve(upn: upn)
+        return try await makeSession(context.authorize(selected, scopes: MSALAccountCache.scopes, remember: remember))
+    }
+
+    private func makeSession(_ token: AccountToken) -> Session {
+        displayName = token.displayName
+        let selection = token.account.selection
+        let http = GraphHTTP(token: token.accessToken)
+        return Session(service: MeetingService(send: http.send),
+                       store: LocalStore(account: "\(configuration.clientID)/\(selection.tenantID)/\(selection.accountID)"),
+                       username: token.account.username, account: token.account)
+    }
+
+    // The probe reports outcomes only. It never writes the selection or opens the auth UI.
+    func probeAccounts() async throws {
+        let accounts = try accounts()
+        let cachedIDs = Set(accounts.map(\.selection.accountID))
+        print("MSAL cache: \(cachedIDs.count) account(s), \(Set(accounts.map(\.selection.tenantID)).count) tenant(s)")
+        let sso = ASAuthorizationSingleSignOnProvider(identityProvider: URL(string: "https://login.microsoftonline.com/common")!)
+        print("Enterprise SSO provider available: \(sso.canPerformAuthorization ? "yes" : "no")")
+        do {
+            let deviceIDs = try await cache.deviceAccountIDs()
+            print("Device/SSO enumeration: \(deviceIDs.subtracting(cachedIDs).count) additional account(s) visible")
+        } catch { print("Device/SSO enumeration failed: \((error as NSError).code)") }
+        for (index, account) in accounts.enumerated() {
+            let label = "Account \(index + 1)"
+            do {
+                let token = try await context.authorize(account, scopes: MSALAccountCache.scopes)
+                let http = GraphHTTP(token: token.accessToken)
+                print("\(label): silent token OK (account and tenant matched)")
+                let now = Date()
+                let format = ISO8601DateFormatter()
+                var calendar = GraphRequest(["me", "calendarView"])
+                calendar.query = [.init(name: "startDateTime", value: format.string(from: now)),
+                                  .init(name: "endDateTime", value: format.string(from: now.addingTimeInterval(86400))),
+                                  .init(name: "$top", value: "1"), .init(name: "$select", value: "id")]
+                await probeGET(calendar, label: label, http: http)
+                var profile = GraphRequest(["me"])
+                profile.query = [.init(name: "$select", value: "id")]
+                await probeGET(profile, label: label, http: http)
+            } catch { print("\(label): silent token failed (\((error as NSError).code))") }
+        }
+    }
+
+    private func probeGET(_ request: GraphRequest, label: String, http: GraphHTTP) async {
+        let endpoint = "/" + request.path.joined(separator: "/")
+        do {
+            _ = try await http.send(request)
+            print("\(label): \(endpoint) OK")
+        } catch let failure as GraphFailure {
+            print("\(label): \(endpoint) HTTP \(failure.status)")
+        } catch {
+            print("\(label): \(endpoint) failed (\((error as NSError).code))")
+        }
+    }
+}
+
+@MainActor
+private final class MSALAccountCache: AccountTokenCache {
+    static let scopes = ["Calendars.ReadWrite", "OnlineMeetings.ReadWrite", "User.ReadBasic.All"]
+    private static let consumerTenant = UUID(uuidString: "9188040d-6c67-4c5b-b112-36a304b66dad")
+    private let app: MSALPublicClientApplication
+    private let authority: MSALAADAuthority
+    private let configuredTenant: UUID?
+
+    init(configuration: Authentication.Configuration) throws {
+        configuredTenant = configuration.tenantID
+        authority = try Self.authority(for: configuredTenant)
+        let config = MSALPublicClientApplicationConfig(clientId: configuration.clientID.uuidString.lowercased(),
+            redirectUri: "msauth.com.taimonania.meetingcreator://auth", authority: authority)
+        config.cacheConfig.keychainSharingGroup = "com.taimonania.meetingcreator"
+        app = try MSALPublicClientApplication(configuration: config)
+    }
+
+    private static func authority(for tenantID: UUID?) throws -> MSALAADAuthority {
+        let directory = tenantID?.uuidString.lowercased() ?? "organizations"
+        return try MSALAADAuthority(url: URL(string: "https://login.microsoftonline.com/\(directory)")!)
+    }
+
+    private func meetingAccount(_ account: MSALAccount, tenant: String?) -> MeetingAccount? {
+        guard let id = account.identifier, let tenant, let tenantID = UUID(uuidString: tenant),
+              tenantID != Self.consumerTenant, configuredTenant == nil || configuredTenant == tenantID,
+              let username = account.username, !username.isEmpty else { return nil }
+        return MeetingAccount(selection: .init(accountID: id, tenantID: tenantID), username: username)
+    }
+
+    func allAccounts() throws -> [MeetingAccount] {
+        let accounts = try app.allAccounts().flatMap { account -> [MeetingAccount] in
+            let profiles = (account.tenantProfiles ?? []).compactMap { meetingAccount(account, tenant: $0.tenantId) }
+            if !profiles.isEmpty { return profiles }
+            return [meetingAccount(account, tenant: account.homeAccountId?.tenantId)].compactMap { $0 }
+        }
+        return Array(Set(accounts)).sorted {
+            if $0.username != $1.username { return $0.username.localizedStandardCompare($1.username) == .orderedAscending }
+            return $0.selection.tenantID.uuidString < $1.selection.tenantID.uuidString
+        }
+    }
+
+    func deviceAccountIDs() async throws -> Set<String> {
+        let parameters = MSALAccountEnumerationParameters()
+        parameters.returnOnlySignedInAccounts = false
+        return try await withCheckedThrowingContinuation { continuation in
+            app.accountsFromDevice(for: parameters) { accounts, error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume(returning: Set((accounts ?? []).compactMap(\.identifier))) }
+            }
+        }
+    }
+
+    private func cachedAccount(_ account: MeetingAccount) throws -> MSALAccount {
+        guard let cached = try app.allAccounts().first(where: { $0.identifier == account.selection.accountID }) else {
+            throw MeetingError.message("That Microsoft account is no longer cached.")
+        }
+        return cached
+    }
+
+    private func accountToken(_ result: MSALResult) throws -> AccountToken {
+        guard let account = meetingAccount(result.account, tenant: result.tenantProfile.tenantId) else {
+            throw MeetingError.message("Microsoft did not return an account for the configured organization.")
+        }
+        return AccountToken(account: account, displayName: result.tenantProfile.claims?["name"] as? String,
+                            accessToken: result.accessToken)
+    }
+
+    func acquireTokenSilent(for account: MeetingAccount, scopes: [String]) async throws -> AccountToken {
+        let parameters = MSALSilentTokenParameters(scopes: scopes, account: try cachedAccount(account))
+        parameters.authority = try Self.authority(for: account.selection.tenantID)
+        let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MSALResult, Error>) in
+            app.acquireTokenSilent(with: parameters) { result, error in
+                Self.complete(result, error, continuation)
+            }
+        }
+        return try accountToken(result)
+    }
+
+    func acquireToken(prompt: AccountPrompt) async throws -> AccountToken {
         let controller = NSHostingController(rootView:
-            Text("Complete sign-in in the Microsoft window.")
-                .frame(width: 420, height: 120)
-        )
+            Text("Complete sign-in in the Microsoft window.").frame(width: 420, height: 120))
         let window = NSWindow(contentViewController: controller)
         window.title = "Sign in to MeetingCreator"
         window.styleMask = [.titled]
@@ -130,66 +236,34 @@ final class Authentication {
         window.center()
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
-        // MSAL and the Enterprise SSO extension use this window as their presentation anchor.
+        // The Enterprise SSO extension uses this window as its presentation anchor.
         defer { window.close() }
         await Task.yield()
 
         let web = MSALWebviewParameters(authPresentationViewController: controller)
         let parameters = MSALInteractiveTokenParameters(scopes: Self.scopes, webviewParameters: web)
-        parameters.promptType = username == nil ? .default : .selectAccount
+        parameters.promptType = switch prompt {
+        case .standard: .default
+        case .selectAccount: .selectAccount
+        case .login: .login
+        }
         parameters.authority = authority
-        let selected = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SelectedAccount, Error>) in
+        let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MSALResult, Error>) in
             app.acquireToken(with: parameters) { result, error in
-                guard let accountID = result?.account.identifier, let tenant = result?.tenantProfile.tenantId,
-                      let tenantID = UUID(uuidString: tenant) else {
-                    continuation.resume(throwing: error ?? MeetingError.message("Microsoft did not return an organization account."))
-                    return
-                }
-                continuation.resume(returning: SelectedAccount(accountID: accountID, tenantID: tenantID))
+                Self.complete(result, error, continuation)
             }
         }
-        guard configuration.tenantID == nil || configuration.tenantID == selected.tenantID else {
-            throw MeetingError.message("Sign in to the organization configured for MeetingCreator.")
-        }
-        try save(selected)
+        return try accountToken(result)
     }
 
-    func signOut() throws {
-        generation += 1
-        if let selection, let account = try cachedAccount(selection.accountID) {
-            try app.remove(account)
-        }
-        defaults.removeObject(forKey: selectionKey)
-        defaults.set(true, forKey: recoveryDisabledKey)
-        displayName = nil
+    private nonisolated static func complete(_ result: MSALResult?, _ error: Error?,
+                                             _ continuation: CheckedContinuation<MSALResult, Error>) {
+        if let result { continuation.resume(returning: result) }
+        else { continuation.resume(throwing: error ?? MeetingError.message("Microsoft did not return an access token.")) }
     }
 
-    func session() async throws -> Session {
-        guard let selection = try resolveSelection(), let account = try cachedAccount(selection.accountID) else {
-            throw MeetingError.message("Sign in with your Microsoft 365 work or school account from the MeetingCreator menu first.")
-        }
-        let currentGeneration = generation
-        let parameters = MSALSilentTokenParameters(scopes: Self.scopes, account: account)
-        parameters.authority = try Self.authority(for: selection.tenantID)
-        let token = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MSALResult, Error>) in
-            app.acquireTokenSilent(with: parameters) { result, error in
-                if let result, !result.accessToken.isEmpty { continuation.resume(returning: result) }
-                else { continuation.resume(throwing: error ?? MeetingError.message("Microsoft did not return an access token.")) }
-            }
-        }
-        guard let rawTenant = token.tenantProfile.tenantId,
-              UUID(uuidString: rawTenant) == selection.tenantID else {
-            throw MeetingError.message("Microsoft returned a different organization. Sign in again.")
-        }
-        guard currentGeneration == generation else {
-            throw MeetingError.message("The Microsoft account changed. Try again.")
-        }
-        try save(selection)
-        displayName = token.tenantProfile.claims?["name"] as? String
-        let http = GraphHTTP(token: token.accessToken)
-        return Session(service: MeetingService(send: http.send),
-                       store: LocalStore(account: "\(configuration.clientID)/\(selection.tenantID)/\(selection.accountID)"),
-                       username: account.username ?? "")
+    func remove(_ account: MeetingAccount) throws {
+        try app.remove(cachedAccount(account))
     }
 }
 
@@ -197,6 +271,7 @@ struct Session {
     let service: MeetingService
     let store: LocalStore
     let username: String
+    let account: MeetingAccount?
 
     func create(_ draft: MeetingDraft) async throws -> CreatedMeeting {
         do {

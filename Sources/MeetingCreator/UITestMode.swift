@@ -465,7 +465,7 @@ struct UITestFixture {
         }
         let graph = FixtureGraph()
         let service = MeetingService(send: { try await graph.send($0) }, pause: { _ in })
-        session = Session(service: service, store: store, username: "fixture@example.invalid")
+        session = Session(service: service, store: store, username: "fixture@example.invalid", account: nil)
     }
 }
 

@@ -16,8 +16,23 @@ struct MeetingCreatorEntry {
             }
             return
         }
-        do { try ApplicationMigration.prepare() }
-        catch { NSLog("Could not migrate Meeting Bar data: %@", error.localizedDescription) }
+        if arguments.first == "probe-accounts" {
+            Task { @MainActor in
+                do {
+                    try Commands.require(Array(arguments.dropFirst()), count: 0)
+                    try await Authentication().probeAccounts()
+                    exit(EXIT_SUCCESS)
+                } catch {
+                    FileHandle.standardError.write(Data("Account probe failed (\((error as NSError).code)).\n".utf8))
+                    exit(EXIT_FAILURE)
+                }
+            }
+            dispatchMain()
+        }
+        if !Authentication.isolatedSpike {
+            do { try ApplicationMigration.prepare() }
+            catch { NSLog("Could not migrate Meeting Bar data: %@", error.localizedDescription) }
+        }
         guard !arguments.isEmpty else {
             MeetingCreatorApp.main()
             return
@@ -44,33 +59,36 @@ enum Commands {
       search NAME
       presets
       mcp
+      probe-accounts (read-only diagnostics for each locally cached account)
       smoke-test EXPECTED_SIGN_IN_EMAIL
     TIME accepts HH:mm today, tomorrow HH:mm, yyyy-MM-dd HH:mm, or ISO 8601 with an offset.
     Automatic recording and transcription default to on. Use --record-automatically false to opt out.
     Legacy --record-video and --record-transcript options are accepted in v0.1.4. Either false opts out.
+    Use --account UPN with create, search, presets or smoke-test to override the active account.
     Sign in from the MeetingCreator menu before making Graph calls.
     """
 
     static func run(_ arguments: [String]) async throws {
-        let positional = Array(arguments.dropFirst())
+        let (positional, account) = try accountOption(Array(arguments.dropFirst()))
         switch arguments.first {
         case "help", "--help", "-h": print(help)
         case "mcp":
             try require(positional, count: 0)
+            guard account == nil else { throw MeetingError.message("Pass account to each MCP tool call.") }
             await MCP.run()
         case "create":
             let input = try parseCreate(positional)
-            let result = try await Authentication().session().create(input)
+            let result = try await Authentication().session(upn: account).create(input)
             try output(result)
         case "search":
             try require(positional, count: 1)
-            try await output(Authentication().session().service.search(positional[0]))
+            try await output(Authentication().session(upn: account).service.search(positional[0]))
         case "presets":
             try require(positional, count: 0)
-            try await output(Authentication().session().store.presets())
+            try await output(Authentication().session(upn: account).store.presets())
         case "smoke-test":
             try require(positional, count: 1)
-            let session = try await Authentication().session()
+            let session = try await Authentication().session(upn: account)
             guard Person.isAddress(session.username),
                   session.username.caseInsensitiveCompare(positional[0]) == .orderedSame else {
                 throw MeetingError.message("The smoke-test address must match the signed-in account.")
@@ -82,7 +100,19 @@ enum Commands {
         }
     }
 
-    private static func require(_ values: [String], count: Int) throws {
+    static func accountOption(_ values: [String]) throws -> ([String], String?) {
+        guard let index = values.firstIndex(of: "--account") else { return (values, nil) }
+        let valueIndex = index + 1
+        guard values.indices.contains(valueIndex), Person.isAddress(values[valueIndex]),
+              !values[valueIndex].hasPrefix("--"), !values.dropFirst(valueIndex + 1).contains("--account") else {
+            throw MeetingError.message("Use --account once with a Microsoft 365 username.")
+        }
+        var rest = values
+        rest.removeSubrange(index...valueIndex)
+        return (rest, values[valueIndex])
+    }
+
+    static func require(_ values: [String], count: Int) throws {
         guard values.count == count else { throw MeetingError.message(help) }
     }
 

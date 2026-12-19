@@ -42,14 +42,14 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if testOptions == nil && ApplicationMigration.renameBundleIfNeeded(resume: { [weak self] in
+        if testOptions == nil && !Authentication.isolatedSpike && ApplicationMigration.renameBundleIfNeeded(resume: { [weak self] in
             self?.start()
         }) { return }
         start()
     }
 
     private func start() {
-        if testOptions == nil {
+        if testOptions == nil && !Authentication.isolatedSpike {
             do {
                 try LocalStore.removeLegacyDismissals()
             } catch {
@@ -134,7 +134,12 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if testOptions == nil { statusItem.autosaveName = "MeetingBar" }
+        if testOptions == nil && !Authentication.isolatedSpike { statusItem.autosaveName = "MeetingBar" }
+        if Authentication.isolatedSpike {
+            statusItem.button?.title = " Spike"
+            statusItem.button?.imagePosition = .imageLeft
+            statusItem.button?.toolTip = "MeetingCreator · Konten-Spike"
+        }
         statusItem.button?.target = self
         statusItem.button?.action = #selector(togglePopover)
         statusItem.button?.image = AppArtwork.statusIcon
@@ -321,6 +326,27 @@ private struct MenuPanel: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("navigation.invite-presets")
+            }
+            if !model.accounts.isEmpty {
+                Menu {
+                    ForEach(model.accounts, id: \.selection) { account in
+                        Button {
+                            Task { await model.selectAccount(account) }
+                        } label: {
+                            if account == model.activeAccount {
+                                Label(model.accountLabel(account), systemImage: "checkmark")
+                            } else {
+                                Text(model.accountLabel(account))
+                            }
+                        }
+                    }
+                } label: {
+                    Text(model.activeAccount.map(model.accountLabel) ?? "Konto wählen")
+                        .lineLimit(1)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .disabled(model.busy || model.restoring)
             }
             Button { navigate(.settings) } label: {
                 AccountAvatar(name: model.displayName ?? model.username, badge: true)

@@ -107,6 +107,17 @@ struct SettingsPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             accountCard
+            ForEach(model.accounts.filter { $0 != model.activeAccount }, id: \.selection) { account in
+                cachedAccountCard(account)
+            }
+            if !model.accounts.isEmpty {
+                HStack {
+                    Button("Konto hinzufügen …") { Task { await model.signIn(prompt: .selectAccount) } }
+                    Button("Mit Anmeldedaten …") { Task { await model.signIn(prompt: .login) } }
+                }
+                .buttonStyle(SettingsActionStyle())
+                .disabled(model.busy || model.restoring)
+            }
             tabs
             VStack(alignment: .leading, spacing: 12) {
                 switch tab {
@@ -165,6 +176,31 @@ struct SettingsPanel: View {
             .controlSize(.small)
         }
     }
+
+    private func cachedAccountCard(_ account: MeetingAccount) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Microsoft 365", systemImage: "person.crop.rectangle")
+                .font(.system(size: 11, weight: .semibold))
+            Text(model.accountLabel(account)).font(.system(size: 13, weight: .semibold))
+                .textSelection(.enabled)
+            HStack {
+                Button("Konto verwenden") { Task { await model.selectAccount(account) } }
+                Button("Entfernen …", role: .destructive) { accountToRemove = account }
+            }
+            .buttonStyle(SettingsActionStyle())
+            .disabled(model.busy || model.restoring)
+        }
+        .settingsCard()
+        .confirmationDialog("Microsoft-Konto aus MeetingCreator entfernen?",
+            isPresented: Binding(get: { accountToRemove == account },
+                                 set: { if !$0 { accountToRemove = nil } })) {
+            Button("Entfernen", role: .destructive) { Task { await model.signOut(account) } }
+        } message: {
+            Text("Das Konto wird aus dem MeetingCreator-Cache entfernt. Lokale Vorlagen bleiben gespeichert.")
+        }
+    }
+
+    @State private var accountToRemove: MeetingAccount?
 
     private var accountCard: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -227,7 +263,7 @@ struct SettingsPanel: View {
                         .accessibilityIdentifier("account.sign-in")
                 } else if confirmingSignOut {
                     Text("Abmelden?").fontWeight(.semibold)
-                    Text("CLI und MCP verlieren die Anmeldung ebenfalls. Deine Vorlagen bleiben auf diesem Mac.")
+                    Text("Dieses Konto steht auch in CLI und MCP nicht mehr zur Verfügung. Deine Vorlagen bleiben auf diesem Mac.")
                         .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("account.sign-out-warning")
                     HStack(spacing: 8) {
@@ -247,7 +283,7 @@ struct SettingsPanel: View {
                     .onAppear { cancelFocused = true }
                 } else {
                     HStack(spacing: 8) {
-                        Button("Konto wechseln …") { Task { await model.signIn() } }
+                        Button("Erneut anmelden …") { Task { await model.signIn(prompt: .selectAccount) } }
                             .buttonStyle(SettingsActionStyle())
                             .accessibilityIdentifier("account.sign-in-again")
                         Button("Abmelden …") { confirmingSignOut = true }

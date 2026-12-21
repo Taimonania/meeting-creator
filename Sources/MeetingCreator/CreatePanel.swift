@@ -749,7 +749,8 @@ struct CreatePanel: View {
         guard missingRequirement == nil, !model.busy, let minutes = draft.minutes,
               let start = try? context.start(day: draft.day, minutes: minutes) else { return }
         let outgoing = MeetingDraft(title: draft.title, start: start, duration: draft.duration,
-                                    people: draft.selection.people, recordingMode: draft.recording == false ? .off : .videoAndTranscript)
+                                    people: draft.selection.people, recordingMode: draft.recording == false ? .off : .videoAndTranscript,
+                                    recordingLanguage: model.recordingLanguage)
         let summary = scheduleSummary
         let opening = model.openCount
         let senderGeneration = model.accountGeneration

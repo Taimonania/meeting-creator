@@ -215,8 +215,12 @@ private func createsTeamsEventAndConfirmsRecording() async throws {
     try expect(try requests[1].url().absoluteString.contains("test%252Fvalue?x%3Da%2Bb%26y%3D2"))
     try expect(requests[3].path == ["me", "onlineMeetings", "online/id"])
     try expect(try requests[3].url().absoluteString.hasSuffix("online%2Fid"))
-    let settings = try JSONDecoder().decode([String: Bool].self, from: required(requests[3].body))
-    try expect(settings == ["recordAutomatically": true, "allowRecording": true, "allowTranscription": true])
+    let settings = try required(JSONSerialization.jsonObject(with: required(requests[3].body)) as? [String: Any])
+    try expect(settings["recordAutomatically"] as? Bool == true)
+    try expect(settings["allowRecording"] as? Bool == true)
+    try expect(settings["allowTranscription"] as? Bool == true)
+    try expect(settings["meetingSpokenLanguageTag"] as? String == "de-DE")
+    try expect(created.recordingLanguage == .german)
     try expect(created.recordingMode == .videoAndTranscript)
     try expect(requests[4].path == requests[3].path)
 }
@@ -229,10 +233,10 @@ private func mapsRecordingModesAndChecksGraphReadBack() async throws {
     try expect(RecordingMode(automatic: nil, legacyVideo: false, legacyTranscript: true) == .off)
     try expect(RecordingMode(automatic: nil, legacyVideo: true, legacyTranscript: true) == .videoAndTranscript)
 
-    let initiallyOn = #"{"value":[{"id":"online/id","recordAutomatically":true,"allowRecording":true,"allowTranscription":true}]}"#
+    let initiallyOn = #"{"value":[{"id":"online/id","recordAutomatically":true,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}]}"#
     for (mode, initial, confirmed, expectedPatch) in [
         (RecordingMode.off, initiallyOn,
-         #"{"id":"online/id","recordAutomatically":false,"allowRecording":true,"allowTranscription":true}"#,
+         #"{"id":"online/id","recordAutomatically":false,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}"#,
          ["recordAutomatically": false, "allowRecording": true, "allowTranscription": true]),
     ] {
         let fake = FakeGraph([event, initial, #"{}"#, confirmed])
@@ -243,9 +247,10 @@ private func mapsRecordingModesAndChecksGraphReadBack() async throws {
         try expect(result.recordingMode == mode)
         try expect(result.recordAutomatically == (mode != .off))
         let requests = await fake.requests
-        let patch = try JSONDecoder().decode([String: Bool].self, from: required(requests[2].body))
+        let patch = try required(JSONSerialization.jsonObject(with: required(requests[2].body)) as? [String: Any])
         try expect(requests.map(\.method) == ["POST", "GET", "PATCH", "GET"])
-        try expect(patch == expectedPatch)
+        try expect(expectedPatch.allSatisfy { patch[$0.key] as? Bool == $0.value })
+        try expect(patch["meetingSpokenLanguageTag"] as? String == "de-DE")
     }
 
     let denied = #"{"id":"online/id","recordAutomatically":false,"allowRecording":true,"allowTranscription":false}"#
@@ -278,25 +283,33 @@ private func keepsEventIDOnFailedConfirmationAndSmokeTestDeletes() async throws 
 
 private func retriesRecordingWithoutPostingAnotherEvent() async throws {
     let createdEvent = #"{"id":"event-1","start":{"dateTime":"2027-01-01T10:00:00","timeZone":"UTC"},"onlineMeeting":{"joinUrl":"https://teams.microsoft.com/example"}}"#
-    let fake = FakeGraph([createdEvent, onlineOff, #"{}"#, onlineOff,
-                          createdEvent, onlineOff, #"{}"#, onlineOn])
+    let british = onlineOn.replacingOccurrences(of: "de-DE", with: "en-GB")
+    let fake = FakeGraph([createdEvent, onlineOff, #"{}"#, onlineOn,
+                          createdEvent, onlineOff, #"{}"#, british])
     let service = MeetingService(send: { try await fake.send($0) }, now: { now })
-    let draft = MeetingDraft(title: "Test", start: now.addingTimeInterval(3600), duration: 30, people: [])
+    let draft = MeetingDraft(title: "Test", start: now.addingTimeInterval(3600), duration: 30, people: [],
+                             recordingLanguage: .britishEnglish)
     do {
         _ = try await service.create(draft)
         throw TestFailure("Expected unconfirmed recording")
     } catch let pending as RecordingPending {
+        try expect(pending.recordingLanguage == .britishEnglish)
         let result = try await service.retryRecording(pending)
         try expect(result.recordAutomatically)
+        try expect(result.recordingLanguage == .britishEnglish)
     }
     let requests = await fake.requests
     try expect(requests.map(\.method) == ["POST", "GET", "PATCH", "GET", "GET", "GET", "PATCH", "GET"])
     try expect(requests[4].path == ["me", "events", "event-1"])
+    for request in requests.filter({ $0.method == "PATCH" }) {
+        let patch = try required(JSONSerialization.jsonObject(with: required(request.body)) as? [String: Any])
+        try expect(patch["meetingSpokenLanguageTag"] as? String == "en-GB")
+    }
 }
 
 private let event = #"{"id":"event-1","onlineMeeting":{"joinUrl":"https://teams.microsoft.com/l/meetup-join/test%2Fvalue?x=a+b&y=2"}}"#
-private let onlineOff = #"{"value":[{"id":"online/id","recordAutomatically":false,"allowRecording":true,"allowTranscription":true}]}"#
-private let onlineOn = #"{"id":"online/id","recordAutomatically":true,"allowRecording":true,"allowTranscription":true}"#
+private let onlineOff = #"{"value":[{"id":"online/id","recordAutomatically":false,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}]}"#
+private let onlineOn = #"{"id":"online/id","recordAutomatically":true,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}"#
 
 private actor FakeGraph {
     var requests: [GraphRequest] = []

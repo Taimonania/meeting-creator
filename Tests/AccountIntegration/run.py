@@ -44,25 +44,29 @@ class Graph(http.server.BaseHTTPRequestHandler):
             if expected.get(name) != token:
                 return self.reply(403, {"error": {"code": "WrongOrganizer"}})
             meeting = name.lower().replace(" ", "-")
-            self.server.meetings[meeting] = (token, False)
+            self.server.meetings[meeting] = (token, False, None)
             url = f"https://teams.example.invalid/{meeting}"
             return self.reply(201, {"id": meeting, "onlineMeeting": {"joinUrl": url}})
         if path == "/me/onlineMeetings" and method == "GET":
             meeting = urlsplit(self.path).query
-            options = [self.options(key, ready) for key, (owner, ready) in self.server.meetings.items()
+            options = [self.options(key, ready, language) for key, (owner, ready, language) in self.server.meetings.items()
                        if owner == token and key in meeting]
             return self.reply(200, {"value": options})
         if path.startswith("/me/onlineMeetings/"):
             meeting = path.rsplit("/", 1)[-1]
-            owner, ready = self.server.meetings[meeting]
+            owner, ready, language = self.server.meetings[meeting]
             if owner != token:
                 return self.reply(403, {"error": {"code": "WrongOrganizer"}})
             if method == "PATCH":
                 if body.get("recordAutomatically") is not True:
                     return self.reply(400, {"error": {"code": "MissingRecording"}})
-                self.server.meetings[meeting] = (owner, True)
-                return self.reply(200, self.options(meeting, True))
-            return self.reply(200, self.options(meeting, ready))
+                language = body.get("meetingSpokenLanguageTag")
+                expected = {"cli-b": "en-GB", "mcp-a": "fr-FR"}.get(meeting, "de-DE")
+                if language != expected:
+                    return self.reply(400, {"error": {"code": "UnexpectedSpokenLanguage"}})
+                self.server.meetings[meeting] = (owner, True, language)
+                return self.reply(200, self.options(meeting, True, language))
+            return self.reply(200, self.options(meeting, ready, language))
         if path == "/me/calendarView" and method == "GET":
             return self.reply(200, {"value": []})
         if path == "/users" and method == "GET":
@@ -81,8 +85,9 @@ class Graph(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"value": [{"displayName": "Suchperson", "mail": email}]})
         return self.reply(404, {"error": {"code": "UnexpectedRoute"}})
 
-    def options(self, meeting, ready):
-        return {"id": meeting, "recordAutomatically": ready, "allowRecording": True, "allowTranscription": True}
+    def options(self, meeting, ready, language):
+        return {"id": meeting, "recordAutomatically": ready, "allowRecording": True, "allowTranscription": True,
+                "meetingSpokenLanguageTag": language}
 
     do_GET = handle_graph
     do_POST = handle_graph
@@ -116,7 +121,7 @@ def run(binary, output):
             posts = [call for call in server.calls if call["method"] == "POST"]
             assert [(call["subject"], call["token"]) for call in posts] == [("UI B", "fixture-b"), ("UI A", "fixture-a")]
             assert set(posts[0]["attendees"]) == {"anna@firma-a.example.invalid", "team@example.invalid"}, posts[0]
-            assert server.meetings == {"ui-b": ("fixture-b", True), "ui-a": ("fixture-a", True)}
+            assert server.meetings == {"ui-b": ("fixture-b", True, "de-DE"), "ui-a": ("fixture-a", True, "de-DE")}
             assert {call["token"] for call in server.calls if call["path"] == "/me/calendarView"} == {"fixture-a", "fixture-b"}
             assert {call["token"] for call in server.calls if call["path"] == "/users"} == {"fixture-a", "fixture-b"}
 
@@ -139,7 +144,11 @@ def run(binary, output):
             subprocess.run(defaults, check=True)
             assert json.loads(checked("search", "Suchperson", "--account", b))[0]["email"] == "ben@firma-b.example.invalid"
             assert json.loads(checked("search", "Suchperson"))[0]["email"] == "anna@firma-a.example.invalid"
-            checked("create", "--title", "CLI B", "--start", "tomorrow 13:30", "--preset", "Team Alle", "--account", b)
+            subprocess.run(["defaults", "write", f"MeetingCreator.AccountFixture.{fixture.name}",
+                            "MeetingRecordingLanguage", "-string", "fr-FR"], check=True)
+            cli = json.loads(checked("create", "--title", "CLI B", "--recording-language", "en-GB",
+                                     "--start", "tomorrow 13:30", "--preset", "Team Alle", "--account", b))
+            assert cli["recordingLanguage"] == "en-GB"
             requests = [
                 {"name": "search_people", "arguments": {"query": "Suchperson", "account": b}},
                 {"name": "create_meeting", "arguments": {"title": "MCP A", "start": "tomorrow 13:30", "presets": ["Team Alle"], "account": a}},
@@ -157,7 +166,9 @@ def run(binary, output):
             }
             assert results[1]["isError"] is False
             assert results[2]["isError"] is True
-            assert server.meetings["cli-b"] == ("fixture-b", True) and server.meetings["mcp-a"] == ("fixture-a", True)
+            assert json.loads(results[1]["content"][0]["text"])["recordingLanguage"] == "fr-FR"
+            assert server.meetings["cli-b"] == ("fixture-b", True, "en-GB")
+            assert server.meetings["mcp-a"] == ("fixture-a", True, "fr-FR")
             assert all(call["attendees"] == ["team@example.invalid"] for call in server.calls
                        if call.get("subject") in {"CLI B", "MCP A"})
             for count in (1, 2, 5):

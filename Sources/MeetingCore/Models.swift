@@ -150,14 +150,16 @@ public struct MeetingDraft: Sendable {
     public let duration: Int
     public let people: [Person]
     public let recordingMode: RecordingMode
+    public let recordingLanguage: RecordingLanguage
 
     public init(title: String, start: Date, duration: Int, people: [Person],
-                recordingMode: RecordingMode = .videoAndTranscript) {
+                recordingMode: RecordingMode = .videoAndTranscript, recordingLanguage: RecordingLanguage = .german) {
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         self.start = start
         self.duration = duration
         self.people = Preset.unique(people)
         self.recordingMode = recordingMode
+        self.recordingLanguage = recordingLanguage
     }
 }
 
@@ -166,6 +168,7 @@ public struct CreatedMeeting: Codable, Sendable {
     public let joinURL: URL
     public let recordAutomatically: Bool
     public let recordingMode: RecordingMode
+    public let recordingLanguage: RecordingLanguage?
 }
 
 public struct MeetingError: LocalizedError, Sendable {
@@ -181,6 +184,7 @@ public struct RecordingPending: LocalizedError, Sendable {
     public let joinURL: URL?
     public let reason: String
     public let recordingMode: RecordingMode
+    public let recordingLanguage: RecordingLanguage
 
     public var errorDescription: String? {
         "The calendar event was created. Recording settings could not be confirmed for event \(eventID). \(reason)"

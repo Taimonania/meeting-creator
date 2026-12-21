@@ -150,6 +150,19 @@ struct SettingsPanel: View {
                     }
                     .toggleStyle(.switch)
                     .accessibilityIdentifier("settings.record-default")
+                    Picker("Sprache der Aufzeichnung", selection: $model.recordingLanguage) {
+                        ForEach(Self.commonRecordingLanguages, id: \.self) { language in
+                            Text(Self.languageName(language)).tag(language)
+                        }
+                        Divider()
+                        ForEach(Self.otherRecordingLanguages, id: \.self) { language in
+                            Text(Self.languageName(language)).tag(language)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("settings.recording-language")
+                    Text("Gesprochene Sprache für die Transkription in Teams.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                     Divider()
                     Picker("Personensuche", selection: $model.directoryScope) {
                         ForEach(DirectoryScope.allCases, id: \.self) { scope in
@@ -176,6 +189,17 @@ struct SettingsPanel: View {
                                        restoring: model.restoring, generation: model.accountGeneration)) {
             await model.refreshAccountSignInStatus()
         }
+    }
+
+    private static let commonRecordingLanguages: [RecordingLanguage] = [
+        .german, .britishEnglish, .americanEnglish, .french, .spanish, .italian, .dutch, .polish, .turkish,
+    ]
+    private static let otherRecordingLanguages = RecordingLanguage.allCases
+        .filter { !commonRecordingLanguages.contains($0) }
+        .sorted { languageName($0).localizedStandardCompare(languageName($1)) == .orderedAscending }
+
+    private static func languageName(_ language: RecordingLanguage) -> String {
+        AppIdentity.locale.localizedString(forIdentifier: language.rawValue) ?? language.rawValue
     }
 
     private var timeBandSettings: some View {

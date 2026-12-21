@@ -764,7 +764,7 @@ private actor FixtureGraph {
         Person(name: "Nora Schmid", email: "nora@example.invalid"),
     ]
 
-    private var settings = [
+    private var settings: [String: Any] = [
         "recordAutomatically": false,
         "allowRecording": true,
         "allowTranscription": true,
@@ -806,7 +806,9 @@ private actor FixtureGraph {
             return Data(#"{"id":"fixture-event","onlineMeeting":{"joinUrl":"https://example.invalid/fixture-meeting"}}"#.utf8)
         case ("PATCH", ["me", "onlineMeetings", "fixture-meeting"]):
             guard let body = request.body else { throw MeetingError.message("Missing fixture settings.") }
-            let update = try JSONDecoder().decode([String: Bool].self, from: body)
+            guard let update = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+                throw MeetingError.message("Invalid fixture settings.")
+            }
             settings.merge(update) { _, value in value }
             return Data()
         case ("GET", ["me", "onlineMeetings"]), ("GET", ["me", "onlineMeetings", "fixture-meeting"]):

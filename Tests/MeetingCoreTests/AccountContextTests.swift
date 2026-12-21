@@ -157,10 +157,10 @@ private actor AccountGraph {
         case "GET /v1.0/users", "GET /v1.0/me/calendarView": #"{"value":[]}"#
         case "POST /v1.0/me/events": #"{"id":"event","onlineMeeting":{"joinUrl":"https://teams.example.invalid/join"}}"#
         case "GET /v1.0/me/onlineMeetings":
-            #"{"value":[{"id":"options","recordAutomatically":false,"allowRecording":true,"allowTranscription":true}]}"#
+            #"{"value":[{"id":"options","recordAutomatically":false,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}]}"#
         case "PATCH /v1.0/me/onlineMeetings/options": "{}"
         case "GET /v1.0/me/onlineMeetings/options":
-            #"{"id":"options","recordAutomatically":true,"allowRecording":true,"allowTranscription":true}"#
+            #"{"id":"options","recordAutomatically":true,"allowRecording":true,"allowTranscription":true,"meetingSpokenLanguageTag":"de-DE"}"#
         default: throw MeetingError.message("Unexpected fixture request.")
         }
         return (Data(json.utf8), response)

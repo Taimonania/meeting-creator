@@ -377,6 +377,7 @@ struct Session {
         }
     }
 
+    @MainActor
     func create(_ input: CreateInput) async throws -> CreatedMeeting {
         guard let title = input.title, let startText = input.start else {
             throw MeetingError.message("Provide title and start, or a sentence.")
@@ -387,7 +388,8 @@ struct Session {
         let presetPeople = try Preset.resolve(input.presets ?? [], in: store.presets())
         let people = try await service.resolve(input.attendees ?? [], search: search)
         let draft = MeetingDraft(title: title, start: start, duration: input.duration ?? 30,
-                                 people: presetPeople + people, recordingMode: recordingMode)
+                                 people: presetPeople + people, recordingMode: recordingMode,
+                                 recordingLanguage: input.recordingLanguage ?? RecordingLanguagePreference.value)
         return try await create(draft)
     }
 }
@@ -421,7 +423,8 @@ extension Authentication {
         let mode = RecordingMode(automatic: input.recordAutomatically ?? result.recording,
                                  legacyVideo: input.recordVideo, legacyTranscript: input.recordTranscript)
         return try await target.create(.init(title: result.title, start: start, duration: result.duration,
-                                             people: result.selection.people, recordingMode: mode))
+                                             people: result.selection.people, recordingMode: mode,
+                                             recordingLanguage: input.recordingLanguage ?? RecordingLanguagePreference.value))
     }
 }
 
@@ -433,12 +436,14 @@ struct CreateInput: Decodable {
     let attendees: [String]?
     let presets: [String]?
     let recordAutomatically: Bool?
+    let recordingLanguage: RecordingLanguage?
     let recordVideo: Bool?
     let recordTranscript: Bool?
 
     enum CodingKeys: String, CodingKey {
         case title, start, sentence, duration, attendees, presets
         case recordAutomatically = "record_automatically"
+        case recordingLanguage = "recording_language"
         case recordVideo = "record_video"
         case recordTranscript = "record_transcript"
     }

@@ -208,7 +208,7 @@ public struct MeetingService: Sendable {
 
     public func create(_ draft: MeetingDraft) async throws -> CreatedMeeting {
         let event = try await postEvent(draft)
-        return try await completeRecording(for: event, mode: draft.recordingMode)
+        return try await completeRecording(for: event, mode: draft.recordingMode, language: draft.recordingLanguage)
     }
 
     public func retryRecording(_ pending: RecordingPending) async throws -> CreatedMeeting {
@@ -216,15 +216,16 @@ public struct MeetingService: Sendable {
         guard let start = event.start?.date, start > now() else {
             throw MeetingError.message("Choose a meeting that has not started.")
         }
-        return try await completeRecording(for: event, mode: pending.recordingMode)
+        return try await completeRecording(for: event, mode: pending.recordingMode, language: pending.recordingLanguage)
     }
 
-    public func smokeTest(organizer: Person) async throws -> CreatedMeeting {
+    public func smokeTest(organizer: Person, recordingLanguage: RecordingLanguage = .german) async throws -> CreatedMeeting {
         let draft = MeetingDraft(title: "MeetingCreator verification – delete after test",
-                                 start: now().addingTimeInterval(7_200), duration: 10, people: [organizer])
+                                 start: now().addingTimeInterval(7_200), duration: 10, people: [organizer],
+                                 recordingLanguage: recordingLanguage)
         let event = try await postEvent(draft)
         let result: Result<CreatedMeeting, Error>
-        do { result = .success(try await completeRecording(for: event, mode: draft.recordingMode)) }
+        do { result = .success(try await completeRecording(for: event, mode: draft.recordingMode, language: draft.recordingLanguage)) }
         catch { result = .failure(error) }
         do {
             var request = GraphRequest(["me", "events", event.id])
@@ -257,8 +258,9 @@ public struct MeetingService: Sendable {
         return try await decode(request)
     }
 
-    private func completeRecording(for event: Event, mode: RecordingMode) async throws -> CreatedMeeting {
-        let settings = RecordingSettings(mode: mode)
+    private func completeRecording(for event: Event, mode: RecordingMode,
+                                   language: RecordingLanguage) async throws -> CreatedMeeting {
+        let settings = RecordingSettings(mode: mode, language: language)
         var url = event.onlineMeeting?.joinUrl
         do {
             for delay in [0, 1, 2, 4, 8] {
@@ -279,12 +281,13 @@ public struct MeetingService: Sendable {
                     throw MeetingError.message("Graph did not confirm the requested recording settings.")
                 }
                 return CreatedMeeting(eventID: event.id, joinURL: url,
-                                      recordAutomatically: settings.recordAutomatically, recordingMode: mode)
+                                      recordAutomatically: settings.recordAutomatically, recordingMode: mode,
+                                      recordingLanguage: language)
             }
             throw MeetingError.message("Teams has not returned meeting options for the calendar event.")
         } catch {
             throw RecordingPending(eventID: event.id, joinURL: url,
-                                   reason: error.localizedDescription, recordingMode: mode)
+                                   reason: error.localizedDescription, recordingMode: mode, recordingLanguage: language)
         }
     }
 
@@ -346,9 +349,11 @@ private struct RecordingSettings: Encodable {
     let recordAutomatically: Bool
     let allowRecording = true
     let allowTranscription = true
+    let meetingSpokenLanguageTag: String
 
-    init(mode: RecordingMode) {
+    init(mode: RecordingMode, language: RecordingLanguage) {
         recordAutomatically = mode != .off
+        meetingSpokenLanguageTag = language.rawValue
     }
 }
 
@@ -357,11 +362,13 @@ private struct OnlineMeeting: Decodable {
     var recordAutomatically: Bool?
     var allowRecording: Bool?
     var allowTranscription: Bool?
+    var meetingSpokenLanguageTag: String?
 
     func matches(_ settings: RecordingSettings) -> Bool {
         recordAutomatically == settings.recordAutomatically &&
             allowRecording == settings.allowRecording &&
-            allowTranscription == settings.allowTranscription
+            allowTranscription == settings.allowTranscription &&
+            meetingSpokenLanguageTag?.caseInsensitiveCompare(settings.meetingSpokenLanguageTag) == .orderedSame
     }
 }
 

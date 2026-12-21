@@ -160,6 +160,26 @@ def run(binary, output):
             assert server.meetings["cli-b"] == ("fixture-b", True) and server.meetings["mcp-a"] == ("fixture-a", True)
             assert all(call["attendees"] == ["team@example.invalid"] for call in server.calls
                        if call.get("subject") in {"CLI B", "MCP A"})
+            for count in (1, 2, 5):
+                with tempfile.TemporaryDirectory() as settings_temp:
+                    settings_fixture = Path(settings_temp)
+                    (settings_fixture / "graph-port").write_text(str(server.server_port))
+                    ids = list("abcde"[:count])
+                    (settings_fixture / "fixture-accounts.json").write_text(json.dumps(ids))
+                    (settings_fixture / "fixture-expired-account").write_text(ids[-1])
+                    strip = output / f"accounts-{count}-strip.png"
+                    try:
+                        result = subprocess.run([str(binary), "--account-fixture", settings_temp,
+                                                 "--ui-test", "--ui-test-account-settings", "--screenshot", str(strip)],
+                                                text=True, capture_output=True, timeout=40)
+                        if result.returncode:
+                            raise RuntimeError(f"Account settings fixture failed ({count})\n{result.stdout}{result.stderr}")
+                        print(result.stdout, end="")
+                        assert strip.stat().st_size > 0
+                        assert (output / f"accounts-{count}-detail.png").stat().st_size > 0
+                    finally:
+                        subprocess.run(["defaults", "delete", f"MeetingCreator.AccountFixture.{settings_fixture.name}"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print("Account integration passed for App, CLI and MCP.")
         finally:
             (output / "graph.jsonl").write_text("".join(json.dumps(call) + "\n" for call in server.calls))

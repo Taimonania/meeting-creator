@@ -36,7 +36,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     static func main(testOptions: UITestOptions) throws {
-        if testOptions.verifyAccounts {
+        if testOptions.verifyAccounts || testOptions.verifyAccountSettings {
             let delegate = MeetingCreatorApp(testOptions: testOptions, fixture: nil)
             run(delegate)
             return
@@ -85,9 +85,9 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
             .frame(maxWidth: .infinity, alignment: .center)
         let host = NSHostingController(rootView: panel)
         let size = host.sizeThatFits(in: CGSize(width: MenuPanel.width, height: CGFloat.greatestFiniteMagnitude))
-        if let options = testOptions, options.snapshotOnly || options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs || options.verifyAutomaticUpdateIdle {
+        if let options = testOptions, options.snapshotOnly || options.verifyAccounts || options.verifyAccountSettings || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs || options.verifyAutomaticUpdateIdle {
             let frame = NSRect(origin: .zero, size: size)
-            let keyboardFixture = options.activeSnapshot || options.verifyAccounts || options.verifyEditShortcuts ||
+            let keyboardFixture = options.activeSnapshot || options.verifyAccounts || options.verifyAccountSettings || options.verifyEditShortcuts ||
                 options.verifyBackNavigation || options.verifyTimeTabs
             let style: NSWindow.StyleMask = keyboardFixture ? [.titled, .nonactivatingPanel] : .borderless
             let backingWindow = FixtureWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
@@ -122,6 +122,17 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
                         try await UITestOptions.verifyTimeTabs(in: backingWindow, view: host.view)
                     }
                     #if DEBUG
+                    if options.verifyAccountSettings {
+                        try await UITestOptions.verifyAccountSettings(in: host.view, model: model,
+                            screenshot: options.screenshot) {
+                            let measured = host.sizeThatFits(in: CGSize(width: MenuPanel.width, height: CGFloat.greatestFiniteMagnitude))
+                            backingWindow.setContentSize(measured)
+                            host.view.frame.size = measured
+                            host.view.layoutSubtreeIfNeeded()
+                        }
+                        NSApp.terminate(nil)
+                        return
+                    }
                     if options.verifyAccounts {
                         try await UITestOptions.verifyAccountFlow(in: backingWindow, view: host.view,
                             model: model, screenshot: options.screenshot) {

@@ -2,6 +2,8 @@
 import Foundation
 import MeetingCore
 
+struct FixtureSignInRequired: Error {}
+
 @MainActor
 final class AccountFixture: AccountTokenCache {
     static var current: AccountFixture?
@@ -13,10 +15,18 @@ final class AccountFixture: AccountTokenCache {
         selection: .init(accountID: "b", tenantID: UUID(uuidString: "00000000-0000-4000-8000-00000000000b")!),
         username: "bea@firma-b.example.invalid", organization: "Firma B")
 
+    private static let available = [first, second] + ["C", "D", "E"].enumerated().map { index, letter in
+        let id = letter.lowercased()
+        return MeetingAccount(selection: .init(accountID: id,
+            tenantID: UUID(uuidString: "00000000-0000-4000-8000-00000000000\(String(12 + index, radix: 16))")!),
+            username: "konto.\(id)@firma-\(id).example.invalid", organization: "Firma \(letter)")
+    }
+
     let directory: URL
     let defaults: UserDefaults
     let graph: LoopbackGraph
 
+    private var expiredFile: URL { directory.appending(path: "fixture-expired-account") }
     private var cacheFile: URL { directory.appending(path: "fixture-accounts.json") }
 
     init(directory: URL) throws {
@@ -33,16 +43,26 @@ final class AccountFixture: AccountTokenCache {
 
     func allAccounts() throws -> [MeetingAccount] {
         let ids = try JSONDecoder().decode([String].self, from: Data(contentsOf: cacheFile))
-        return [Self.first, Self.second].filter { ids.contains($0.selection.accountID) }
+        return Self.available.filter { ids.contains($0.selection.accountID) }
     }
 
     func acquireTokenSilent(for account: MeetingAccount, scopes: [String]) async throws -> AccountToken {
         guard try allAccounts().contains(account) else { throw MeetingError.message("The fixture account has been removed.") }
+        if (try? String(contentsOf: expiredFile, encoding: .utf8)) == account.selection.accountID {
+            throw FixtureSignInRequired()
+        }
         return token(for: account)
     }
 
     func acquireToken(prompt: AccountPrompt) async throws -> AccountToken {
         let cached = try allAccounts()
+        if case .reauthenticate(let account) = prompt {
+            guard cached.contains(account) else { throw MeetingError.message("The fixture account has been removed.") }
+            if (try? String(contentsOf: expiredFile, encoding: .utf8)) == account.selection.accountID {
+                try FileManager.default.removeItem(at: expiredFile)
+            }
+            return token(for: account)
+        }
         let account = cached.isEmpty ? Self.first : Self.second
         if !cached.contains(account) { try save(cached + [account]) }
         return token(for: account)
@@ -57,7 +77,7 @@ final class AccountFixture: AccountTokenCache {
     }
 
     private func token(for account: MeetingAccount) -> AccountToken {
-        let name = account == Self.first ? "Alex Beispiel" : "Bea Muster"
+        let name = account == Self.first ? "Alex Beispiel" : account.directoryName
         return AccountToken(account: account, displayName: name, accessToken: "fixture-\(account.selection.accountID)")
     }
 }

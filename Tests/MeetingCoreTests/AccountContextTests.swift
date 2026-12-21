@@ -60,6 +60,13 @@ func multiAccountChecks() async throws {
     try check(cache.prompts == [.selectAccount, .login])
     try check(restored.resolve() == first)
 
+    cache.nextSignIn = second
+    _ = try await restored.add(prompt: .reauthenticate(second), remember: false)
+    try check(restored.resolve() == first)
+    cache.nextSignIn = first
+    try await expectAccountError { try await restored.add(prompt: .reauthenticate(second)) }
+    try check(restored.resolve() == first)
+
     try restored.remove(second)
     try check(cache.removed == [second])
     try check(restored.resolve() == first)

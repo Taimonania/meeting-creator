@@ -214,7 +214,9 @@ if $ax_available; then
     verify --on meeting.sentence --exists
     capture 06-signed-in
     press settings.open
+    press settings.tab.accounts
     verify --on account.username --exists
+    press settings.tab.app
     verify --on settings.quit --exists
     verify --on settings.start-at-login --exists
     verify --on settings.automatic-updates --exists
@@ -233,6 +235,7 @@ if $ax_available; then
     verify --on settings.mcp-config --exists
     press settings.tab.app
     verify --on settings.start-at-login --exists
+    press settings.tab.accounts
     press account.sign-out
     verify --on account.confirm-sign-out --exists
     capture 22-sign-out-confirmation

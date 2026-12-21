@@ -4,6 +4,67 @@ import MeetingCore
 
 extension UITestOptions {
     @MainActor
+    static func verifyAccountSettings(in view: NSView, model: MenuModel, screenshot: URL?,
+                                      sizeToFit: () -> Void) async throws {
+        func wait(_ message: String, until check: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !check(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(40))
+                sizeToFit()
+            }
+            guard check() else { throw MeetingError.message(message) }
+        }
+
+        func clickLastAvatar(count: Int) throws {
+            guard let window = view.window else { throw MeetingError.message("The settings fixture has no window.") }
+            // The account strip starts under the settings header. Each avatar occupies 32 points plus an 8-point gap.
+            let y = view.isFlipped ? view.bounds.minY + 84 : view.bounds.maxY - 84
+            let point = view.convert(NSPoint(x: CGFloat(41 + 40 * (count - 1)), y: y), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
+                    throw MeetingError.message("Could not build an in-app avatar click.")
+                }
+                window.sendEvent(event)
+            }
+        }
+
+        try await wait("Cached fixture accounts did not restore.") { !model.restoring && !model.accounts.isEmpty }
+        let count = model.accounts.count
+        let first = model.accounts[0]
+        let expired = model.accounts[count - 1]
+        if count > 1 {
+            guard await model.selectAccount(first) else { throw MeetingError.message("Could not set the fixture default.") }
+        }
+        try await wait("The expired fixture account should be flagged.") {
+            model.accountsNeedingSignIn == [expired.selection]
+        }
+        sizeToFit()
+        if let screenshot { try capture(view, to: screenshot) }
+
+        let overviewHeight = view.bounds.height
+        try clickLastAvatar(count: count)
+        try await wait("The avatar did not navigate to the account settings.") { view.bounds.height != overviewHeight }
+        if let screenshot {
+            try capture(view, to: screenshot.deletingLastPathComponent().appending(path: "accounts-\(count)-detail.png"))
+        }
+
+        await model.reauthenticate(expired)
+        guard !model.accountsNeedingSignIn.contains(expired.selection), model.defaultAccount == first else {
+            throw MeetingError.message("Reauthentication did not clear the warning or changed the default sender.")
+        }
+        if count > 1 {
+            guard await model.selectAccount(expired), model.defaultAccount == expired else {
+                throw MeetingError.message("The default sender did not change.")
+            }
+        }
+        await model.signOut(expired)
+        guard !model.accounts.contains(expired) else { throw MeetingError.message("The account was not removed.") }
+        print("Settings: \(count) accounts, expired-avatar navigation, reauthentication, default sender and sign-out passed.")
+    }
+
+    @MainActor
     static func verifyAccountFlow(in window: NSWindow, view: NSView, model: MenuModel, screenshot: URL?,
                                   sizeToFit: () -> Void) async throws {
         func require(_ condition: Bool, _ message: String) throws {

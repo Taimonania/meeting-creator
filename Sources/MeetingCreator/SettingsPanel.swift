@@ -5,7 +5,7 @@ import Sparkle
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable {
-    case app, recognition, meetings, mcp
+    case app, accounts, recognition, meetings, mcp
 
     var title: String {
         switch self {
@@ -13,6 +13,7 @@ enum SettingsTab: String, CaseIterable {
         case .meetings: "Meetings"
         case .mcp: "CLI & MCP"
         case .app: "App"
+        case .accounts: "Konten"
         }
     }
 }
@@ -72,7 +73,8 @@ enum AppIdentity {
 struct AccountAvatar: View {
     let name: String?
     var badge = false
-    var card = false
+    var compact = false
+    var tint: Color = .indigo
 
     private var initials: String {
         guard let name, !name.isEmpty else { return "?" }
@@ -81,14 +83,14 @@ struct AccountAvatar: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: card ? 10 : 24)
+        let shape = Circle()
         Text(initials)
-            .font(.system(size: card ? 23 : 12, weight: .bold, design: .rounded))
+            .font(.system(size: compact ? 11 : 12, weight: .bold, design: .rounded))
             .foregroundStyle(name == nil ? Color(nsColor: .secondaryLabelColor) : .white)
-            .frame(width: card ? 58 : 34, height: card ? 68 : 34)
+            .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
             .background {
                 if name != nil {
-                    shape.fill(LinearGradient(colors: [.indigo.opacity(0.75), .indigo], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    shape.fill(LinearGradient(colors: [tint.opacity(0.75), tint], startPoint: .topLeading, endPoint: .bottomTrailing))
                 } else {
                     shape.fill(.primary.opacity(0.10))
                 }
@@ -114,23 +116,27 @@ struct SettingsPanel: View {
     @Binding var confirmingSignOut: Bool
     @FocusState private var cancelFocused: Bool
 
+    @State private var selectedAccount: CachedAccountSelection?
+
+    private struct AccountStatusRequest: Equatable {
+        let accounts: [MeetingAccount]
+        let opening: Int
+        let restoring: Bool
+        let generation: Int
+    }
+
+    private var inspectedAccount: MeetingAccount? {
+        model.accounts.first { $0.selection == selectedAccount } ?? model.defaultAccount ?? model.accounts.first
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            accountCard
-            ForEach(model.accounts.filter { $0 != model.activeAccount }, id: \.selection) { account in
-                cachedAccountCard(account)
-            }
-            if !model.accounts.isEmpty {
-                HStack {
-                    Button("Konto hinzufügen …") { Task { await model.signIn(prompt: .selectAccount) } }
-                    Button("Mit Anmeldedaten …") { Task { await model.signIn(prompt: .login) } }
-                }
-                .buttonStyle(SettingsActionStyle())
-                .disabled(model.busy || model.restoring)
-            }
+            accountStrip
             tabs
             VStack(alignment: .leading, spacing: 12) {
                 switch tab {
+                case .accounts:
+                    accountSettings
                 case .recognition:
                     RecognitionSettings(model: model)
                 case .meetings:
@@ -166,6 +172,10 @@ struct SettingsPanel: View {
             .settingsCard()
         }
         .font(.system(size: 13))
+        .task(id: AccountStatusRequest(accounts: model.accounts, opening: model.openCount,
+                                       restoring: model.restoring, generation: model.accountGeneration)) {
+            await model.refreshAccountSignInStatus()
+        }
     }
 
     private var timeBandSettings: some View {
@@ -195,136 +205,229 @@ struct SettingsPanel: View {
         }
     }
 
-    private func cachedAccountCard(_ account: MeetingAccount) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("Microsoft 365", systemImage: "person.crop.rectangle")
+    private var accountStrip: some View {
+        HStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(32), spacing: 8),
+                                     count: max(1, min(5, model.accounts.count))),
+                      alignment: .leading, spacing: 6) {
+                ForEach(Array(model.accounts.enumerated()), id: \.element.selection) { index, account in
+                    Button { inspect(account) } label: {
+                        AccountAvatar(name: account.organization ?? account.username, compact: true, tint: avatarTint(index))
+                            .overlay {
+                                if account == model.defaultAccount {
+                                    Circle().strokeBorder(Color.accentColor, lineWidth: 1.5).padding(-2)
+                                }
+                            }
+                            .overlay(alignment: .bottomTrailing) {
+                                if needsSignIn(account) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(.white, Color.orange)
+                                        .background(.regularMaterial, in: Circle())
+                                        .offset(x: 2, y: 1)
+                                }
+                            }
+                            .padding(2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(model.accountLabel(account))
+                    .accessibilityValue(accountStatus(account))
+                    .accessibilityIdentifier("account.avatar.\(account.selection.accountID)")
+                }
+            }
+            if let defaultAccount = model.defaultAccount {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Standard · \(defaultAccount.organization ?? defaultAccount.username)")
+                        .truncationMode(.middle)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    if !model.accountsNeedingSignIn.isEmpty { signInWarning }
+                }
+                .frame(maxWidth: 142, alignment: .trailing)
+                .accessibilityIdentifier("account.standard-sender")
+            } else {
+                Button {
+                    tab = .accounts
+                } label: {
+                    if model.accountsNeedingSignIn.isEmpty {
+                        Text(model.accounts.isEmpty ? "Nicht angemeldet" : "Standardabsender wählen")
+                    } else { signInWarning }
+                }
+                .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .semibold))
-            Text(model.accountLabel(account)).font(.system(size: 13, weight: .semibold))
-                .textSelection(.enabled)
-            HStack {
-                Button("Konto verwenden") { Task { await model.selectAccount(account) } }
-                Button("Entfernen …", role: .destructive) { accountToRemove = account }
+                .accessibilityIdentifier("account.open-settings")
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityIdentifier("settings.account-strip")
+    }
+
+    private var signInWarning: some View {
+        Label {
+            Text("Anmeldung nötig")
+        } icon: {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.orange)
+        }
+        .font(.system(size: 11, weight: .semibold))
+    }
+
+    private var accountSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let account = inspectedAccount {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { accountChoices(selected: account) }
+                        .fixedSize(horizontal: true, vertical: false)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 106), spacing: 5)], alignment: .leading, spacing: 5) {
+                        accountChoices(selected: account)
+                    }
+                }
+                accountDetails(account)
+            } else {
+                Text("Nicht angemeldet").fontWeight(.semibold)
+            }
+            HStack(spacing: 7) {
+                if model.accounts.isEmpty {
+                    Button("Mit Microsoft anmelden") { Task { await model.signIn() } }
+                        .accessibilityIdentifier("account.sign-in")
+                } else {
+                    Button("Konto hinzufügen …") { Task { await model.signIn(prompt: .selectAccount) } }
+                        .accessibilityIdentifier("account.add")
+                }
+                Button("Mit Anmeldedaten …") { Task { await model.signIn(prompt: .login) } }
+                    .accessibilityIdentifier("account.credentials")
             }
             .buttonStyle(SettingsActionStyle())
             .disabled(model.busy || model.restoring)
         }
-        .settingsCard()
-        .confirmationDialog("Microsoft-Konto aus MeetingCreator entfernen?",
-            isPresented: Binding(get: { accountToRemove == account },
-                                 set: { if !$0 { accountToRemove = nil } })) {
-            Button("Entfernen", role: .destructive) { Task { await model.signOut(account) } }
-        } message: {
-            Text("Das Konto wird aus dem MeetingCreator-Cache entfernt. Lokale Vorlagen bleiben gespeichert.")
+    }
+
+    private func accountChoices(selected account: MeetingAccount) -> some View {
+        ForEach(Array(model.accounts.enumerated()), id: \.element.selection) { index, entry in
+            Button { inspect(entry) } label: {
+                HStack(spacing: 4) {
+                    Circle().fill(avatarTint(index)).frame(width: 8, height: 8)
+                    Text(entry.organization ?? entry.username).lineLimit(1).truncationMode(.middle)
+                    if needsSignIn(entry) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.orange)
+                    }
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 7).padding(.vertical, 5)
+                .background(entry == account ? Color.accentColor.opacity(0.15) : Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(model.accountLabel(entry))
+            .accessibilityValue(accountStatus(entry))
+            .accessibilityAddTraits(entry == account ? .isSelected : [])
+            .accessibilityIdentifier("account.list.\(entry.selection.accountID)")
         }
     }
 
-    @State private var accountToRemove: MeetingAccount?
-
-    private var accountCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Microsoft 365").fontWeight(.semibold)
-                Spacer()
-                if !model.isFixture, let domain = model.username?.split(separator: "@").last { Text(domain).lineLimit(1) }
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(LinearGradient(colors: [.indigo, .indigo.opacity(0.76)], startPoint: .leading, endPoint: .trailing))
-
-            HStack(spacing: 14) {
-                AccountAvatar(name: model.displayName ?? model.username, card: true)
-                    .overlay(alignment: .bottom) {
-                        if model.username != nil {
-                            Label("GÜLTIG", systemImage: "checkmark")
-                                .font(.system(size: 11, weight: .heavy, design: .rounded))
-                                .foregroundStyle(.green)
-                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                .fixedSize()
-                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
-                                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(.green, lineWidth: 1.5) }
-                                .rotationEffect(.degrees(-11))
-                                .offset(y: 4)
-                                .accessibilityIdentifier("account.valid")
-                        }
-                    }
-                VStack(alignment: .leading, spacing: 4) {
-                    if let username = model.username {
-                        Text(model.displayName ?? username)
-                            .font(.system(size: 17, weight: .bold, design: .rounded))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(username).font(.system(size: 12)).foregroundStyle(.secondary)
-                            .lineLimit(2).textSelection(.enabled)
-                            .accessibilityIdentifier("account.username")
-                        Text(Authentication.Configuration.usesCustomRegistration ? "Eigene Entra-Registrierung" : "Standard-Registrierung")
-                            .font(.system(size: 11)).foregroundStyle(.secondary)
-                    } else {
-                        Text("Nicht angemeldet").fontWeight(.semibold)
-                    }
+    private func accountDetails(_ account: MeetingAccount) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                AccountAvatar(name: account.directoryName, tint: avatarTint(model.accounts.firstIndex(of: account) ?? 0))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(account.directoryName).fontWeight(.semibold)
+                    Text(model.accountLabel(account))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .lineLimit(2).textSelection(.enabled)
+                        .accessibilityIdentifier("account.username")
                 }
                 Spacer(minLength: 0)
-            }
-            .padding(14)
-
-            Perforation()
-                .stroke(.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .frame(height: 1)
-                .padding(.horizontal, 14)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 10) {
-                if model.username == nil {
-                    Button("Mit Microsoft anmelden") { Task { await model.signIn() } }
-                        .buttonStyle(SettingsActionStyle())
-                        .disabled(model.busy || model.restoring)
-                        .accessibilityIdentifier("account.sign-in")
-                } else if confirmingSignOut {
-                    Text("Abmelden?").fontWeight(.semibold)
-                    Text("Dieses Konto steht auch in CLI und MCP nicht mehr zur Verfügung. Deine Vorlagen bleiben auf diesem Mac.")
-                        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("account.sign-out-warning")
-                    HStack(spacing: 8) {
-                        Button("Abbrechen") { confirmingSignOut = false }
-                            .buttonStyle(SettingsActionStyle())
-                            .focused($cancelFocused)
-                            .keyboardShortcut(.cancelAction)
-                            .accessibilityIdentifier("account.cancel-sign-out")
-                        Button("Abmelden", role: .destructive) {
-                            confirmingSignOut = false
-                            Task { await model.signOut() }
-                        }
-                        .buttonStyle(SettingsActionStyle(emphasis: true))
-                        .disabled(model.busy)
-                        .accessibilityIdentifier("account.confirm-sign-out")
-                    }
-                    .onAppear { cancelFocused = true }
-                } else {
-                    HStack(spacing: 8) {
-                        Button("Erneut anmelden …") { Task { await model.signIn(prompt: .selectAccount) } }
-                            .buttonStyle(SettingsActionStyle())
-                            .accessibilityIdentifier("account.sign-in-again")
-                        Button("Abmelden …") { confirmingSignOut = true }
-                            .buttonStyle(SettingsActionStyle())
-                            .accessibilityIdentifier("account.sign-out")
-                    }
-                    .disabled(model.busy)
+                if account == model.defaultAccount {
+                    Text("Standard")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
             }
-            .padding(14)
+            if needsSignIn(account) {
+                signInWarning
+                    .accessibilityIdentifier("account.sign-in-required")
+            }
+            Text(Authentication.Configuration.usesCustomRegistration && !model.isFixture
+                 ? "Microsoft 365 · Eigene Entra-Registrierung" : "Microsoft 365 · Standard-Registrierung")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .accessibilityIdentifier("account.registration")
+            if confirmingSignOut {
+                Text("Abmelden?").fontWeight(.semibold)
+                Text("Dieses Konto steht auch in CLI und MCP nicht mehr zur Verfügung. Deine Vorlagen bleiben auf diesem Mac.")
+                    .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("account.sign-out-warning")
+                HStack(spacing: 7) {
+                    Button("Abbrechen") { confirmingSignOut = false }
+                        .buttonStyle(SettingsActionStyle())
+                        .focused($cancelFocused)
+                        .keyboardShortcut(.cancelAction)
+                        .accessibilityIdentifier("account.cancel-sign-out")
+                    Button("Abmelden", role: .destructive) {
+                        confirmingSignOut = false
+                        Task { await model.signOut(account) }
+                    }
+                    .buttonStyle(SettingsActionStyle(emphasis: true))
+                    .disabled(model.busy)
+                    .accessibilityIdentifier("account.confirm-sign-out")
+                }
+                .onAppear { cancelFocused = true }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) { accountActions(account) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) { accountActions(account) }
+                }
+                .disabled(model.busy || model.restoring)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 14))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.primary.opacity(0.10)).allowsHitTesting(false) }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("settings.account-card")
+        .settingsCard()
+        .accessibilityIdentifier("settings.account-details")
+    }
+
+    @ViewBuilder
+    private func accountActions(_ account: MeetingAccount) -> some View {
+        if account != model.defaultAccount {
+            Button("Als Standardabsender") { Task { await model.selectAccount(account) } }
+                .buttonStyle(SettingsActionStyle())
+                .disabled(needsSignIn(account))
+                .accessibilityIdentifier("account.set-default")
+        }
+        Button("Erneut anmelden …") { Task { await model.reauthenticate(account) } }
+            .buttonStyle(SettingsActionStyle())
+            .accessibilityIdentifier("account.sign-in-again")
+        Button("Abmelden …") { confirmingSignOut = true }
+            .buttonStyle(SettingsActionStyle(emphasis: true))
+            .accessibilityIdentifier("account.sign-out")
+    }
+
+    private func inspect(_ account: MeetingAccount) {
+        confirmingSignOut = false
+        selectedAccount = account.selection
+        tab = .accounts
+    }
+
+    private func needsSignIn(_ account: MeetingAccount) -> Bool {
+        model.accountsNeedingSignIn.contains(account.selection)
+    }
+
+    private func accountStatus(_ account: MeetingAccount) -> String {
+        [account == model.defaultAccount ? "Standardabsender" : nil,
+         needsSignIn(account) ? "Erneut anmelden nötig" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    private func avatarTint(_ index: Int) -> Color {
+        let palette: [Color] = [.indigo, .teal, .brown, .blue, .purple]
+        return palette[index % palette.count]
     }
 
     private var tabs: some View {
         HStack(spacing: 0) {
             ForEach(SettingsTab.allCases, id: \.self) { item in
                 Button {
+                    if tab != item { confirmingSignOut = false }
                     tab = item
                 } label: {
                     Text(item.title)
@@ -343,15 +446,6 @@ struct SettingsPanel: View {
             }
         }
         .background(alignment: .bottom) { Rectangle().fill(.primary.opacity(0.13)).frame(height: 1) }
-    }
-}
-
-private struct Perforation: Shape {
-    func path(in rect: CGRect) -> Path {
-        Path { path in
-            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        }
     }
 }
 

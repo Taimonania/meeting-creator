@@ -30,6 +30,7 @@ public struct AccountToken: Sendable {
 
 public enum AccountPrompt: Equatable {
     case standard, selectAccount, login
+    case reauthenticate(MeetingAccount)
 }
 
 @MainActor
@@ -87,14 +88,17 @@ public final class AccountContext {
         return token
     }
 
-    public func add(prompt: AccountPrompt) async throws -> AccountToken {
+    public func add(prompt: AccountPrompt, remember: Bool = true) async throws -> AccountToken {
         let current = generation
         let token = try await cache.acquireToken(prompt: prompt)
         guard !token.accessToken.isEmpty else {
             throw MeetingError.message("Microsoft did not return an access token.")
         }
+        if case .reauthenticate(let account) = prompt, token.account.selection != account.selection {
+            throw MeetingError.message("Wähle bei der erneuten Anmeldung das Konto \(account.username).")
+        }
         try checkGeneration(current)
-        try save(token.account.selection)
+        if remember { try save(token.account.selection) }
         return token
     }
 

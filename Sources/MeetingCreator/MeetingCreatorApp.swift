@@ -289,6 +289,7 @@ private struct MenuPanel: View {
     @Bindable var model: MenuModel
     let updater: SPUStandardUpdaterController?
     let sentenceFixture: SentenceFixture?
+    let attendeeFixture: AttendeeSummaryFixture?
     @State private var tab: SettingsTab
     @State private var contentHeight: CGFloat?
     @State private var footerHeight: CGFloat = 58
@@ -298,6 +299,7 @@ private struct MenuPanel: View {
         self.model = model
         self.updater = updater
         sentenceFixture = options?.sentenceFixture
+        attendeeFixture = options?.attendeeFixture
         _tab = State(initialValue: options?.settingsTab ?? .app)
     }
 
@@ -379,7 +381,7 @@ private struct MenuPanel: View {
             header
             ZStack(alignment: .topLeading) {
                 if model.username != nil {
-                    CreatePanel(model: model, sentenceFixture: sentenceFixture)
+                    CreatePanel(model: model, sentenceFixture: sentenceFixture, attendeeFixture: attendeeFixture)
                         .frame(height: page == .meeting ? nil : 0)
                         .clipped()
                         .opacity(page == .meeting ? 1 : 0)

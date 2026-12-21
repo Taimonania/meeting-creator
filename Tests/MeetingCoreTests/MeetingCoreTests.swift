@@ -55,6 +55,39 @@ private func attendeeSelectionKeepsOverlappingSourcesUntilTheyAreRemoved() throw
     try expect(!selection.removeLast())
 }
 
+private func formatsAttendeeSummary() throws {
+    let mira = Person(name: "  Mira   Stein  ", email: "mira@example.invalid")
+    let nuri = Person(name: "Nuri Yılmaz", email: "nuri@example.invalid")
+    let sam = Person(name: "Sam", email: "sam@example.invalid")
+    let pat = Person(name: "", email: "pat.reed@example.invalid")
+    let lou = Person(name: "lou@example.invalid", email: "lou@example.invalid")
+    let excluded = Person(name: "Jona Hahn", email: "jona@example.invalid")
+    let direct = AttendeeSummary(PeopleSelection([mira, nuri, sam, pat, lou]))
+    try expect(direct.fullText == "Mira\u{00A0}S, Nuri\u{00A0}Y, Sam, pat.reed, lou")
+    try expect(direct.fitting { $0.count <= 18 } == "Mira\u{00A0}S, Nuri\u{00A0}Y, +3")
+    try expect(direct.fitting { $0.count <= 4 } == "+5")
+
+    let team = try Preset(name: "Team Alle", people: [mira, nuri, sam, excluded])
+    let studio = try Preset(name: "Studio", people: [mira, pat])
+    var selection = PeopleSelection([mira, lou])
+    selection.add(.preset(team))
+    selection.setExcluded(excluded, true)
+    try expect(AttendeeSummary(selection).fullText == "Team Alle (3), lou")
+
+    selection.add(.preset(studio))
+    let groups = AttendeeSummary(selection)
+    try expect(groups.fullText == "Team Alle (3), Studio (2), lou")
+    try expect(groups.fitting { $0.count <= 19 } == "Team Alle (3), +2")
+    try expect(groups.fitting { $0.count <= 4 } == "+5")
+
+    var allExcluded = PeopleSelection([mira])
+    let emptyGroup = try Preset(name: "Studio", people: [excluded])
+    allExcluded.add(.preset(emptyGroup))
+    allExcluded.setExcluded(excluded, true)
+    try expect(AttendeeSummary(allExcluded).fullText == "Mira\u{00A0}S")
+    try expect(AttendeeSummary(PeopleSelection()).fullText.isEmpty)
+}
+
 private func removesLegacyDismissalsWithoutChangingPresets() throws {
     let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let files = FileManager.default
@@ -341,6 +374,7 @@ struct MeetingCoreChecks {
         try parsesLocalTimeAndRejectsMissingHour()
         try resolvesMultiplePresetsCaseInsensitivelyAndDeduplicates()
         try attendeeSelectionKeepsOverlappingSourcesUntilTheyAreRemoved()
+        try formatsAttendeeSummary()
         try removesLegacyDismissalsWithoutChangingPresets()
         try migratesLegacyPresetsAndSettingsOnce()
         try await createsTeamsEventAndConfirmsRecording()
@@ -358,7 +392,7 @@ struct MeetingCoreChecks {
         let viewportCount = try timeBandViewportChecks()
         let gestureCount = try timeBandGestureChecks()
         let axisCount = try timeBandAxisChecks()
-        print("17 Meeting Core checks, \(count) sentence cases, \(providerCount) provider cases, \(timeCount) invitation time cases, \(viewportCount) time band viewport cases, \(gestureCount) time band gesture cases, and \(axisCount) axis layouts passed.")
+        print("18 Meeting Core checks, \(count) sentence cases, \(providerCount) provider cases, \(timeCount) invitation time cases, \(viewportCount) time band viewport cases, \(gestureCount) time band gesture cases, and \(axisCount) axis layouts passed.")
     }
 }
 

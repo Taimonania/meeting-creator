@@ -44,8 +44,41 @@ enum SentenceFixture: String, CaseIterable {
     }
 }
 
+enum AttendeeSummaryFixture: String {
+    case people, group, overflow
+
+    func selection(group: Preset?) -> PeopleSelection {
+        let individuals = [
+            Person(name: "Mira Stein", email: "mira@example.invalid"),
+            Person(name: "Nuri Yılmaz", email: "nuri@example.invalid"),
+            Person(name: "pat@example.invalid", email: "pat@example.invalid"),
+        ]
+        switch self {
+        case .people:
+            return PeopleSelection(Array(individuals.prefix(2)))
+        case .group:
+            var selection = PeopleSelection(individuals)
+            if let group {
+                selection.add(.preset(group))
+                if let excluded = group.people.first(where: { $0.name.hasPrefix("Jonas") }) {
+                    selection.setExcluded(excluded, true)
+                }
+            }
+            return selection
+        case .overflow:
+            let names = ["Nora Schmid", "Elisa Brandt", "Paula Frank", "Lena Wolf", "Tarek Stahl", "Amira Keller",
+                         "Emily Jung", "Hannah Voss", "Sofia Martin", "Leonie Dorn", "Malik Rose", "Fiona Fuchs",
+                         "Laura Falk", "Freya Blum", "Aylin Neumann", "Jana Baum", "Yara König", "Ilja Winter"]
+            return PeopleSelection(individuals + names.enumerated().map { index, name in
+                Person(name: name, email: "guest-\(index)@example.invalid")
+            })
+        }
+    }
+}
+
 struct UITestOptions {
     var sentenceFixture: SentenceFixture?
+    var attendeeFixture: AttendeeSummaryFixture?
     var recognitionFixture: RecognitionFixture.Mode?
     var jevCard: RecognitionFixture.JevCard?
     var timeFixture: TimeFixture?
@@ -69,6 +102,12 @@ struct UITestOptions {
         var arguments = arguments
         while let option = arguments.popFirst() {
             switch option {
+            case "--ui-test-attendee-summary":
+                guard let value = arguments.popFirst(), let mode = AttendeeSummaryFixture(rawValue: value) else {
+                    throw MeetingError.message("Choose people, group or overflow for --ui-test-attendee-summary.")
+                }
+                attendeeFixture = mode
+                filled = true
             case "--ui-test-jev-card":
                 guard let value = arguments.popFirst(), let mode = RecognitionFixture.JevCard(rawValue: value) else {
                     throw MeetingError.message("Choose empty, saved, checking, connected or failed for --ui-test-jev-card.")

@@ -5,13 +5,12 @@ import Sparkle
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable {
-    case recognition, meetings, updates, mcp, app
+    case app, recognition, meetings, mcp
 
     var title: String {
         switch self {
         case .recognition: "Erkennung"
         case .meetings: "Meetings"
-        case .updates: "Updates"
         case .mcp: "CLI & MCP"
         case .app: "App"
         }
@@ -143,13 +142,14 @@ struct SettingsPanel: View {
                     .accessibilityIdentifier("settings.directory-scope")
                     Divider()
                     timeBandSettings
-                case .updates:
-                    UpdateSettings(updater: updater, fixture: model.isFixture)
                 case .mcp:
                     ConnectionSettings(fixture: model.isFixture)
                 case .app:
                     AboutApp()
                     LoginSettings(fixture: model.isFixture)
+                    Divider()
+                    Text("Updates").fontWeight(.semibold)
+                    UpdateSettings(updater: updater, fixture: model.isFixture)
                 }
             }
             .settingsCard()
@@ -392,6 +392,7 @@ private struct UpdateSettings: View {
                             automatic = true
                             automaticInstall = true
                             canCheck = true
+                            checked = Date(timeIntervalSince1970: 1_798_033_200)
                         }
                     }
             }
@@ -414,11 +415,10 @@ private struct UpdateSettings: View {
             .toggleStyle(.switch)
             .disabled(!automatic || (updater == nil && !fixture))
             .accessibilityIdentifier("settings.automatic-install")
-            if let checked {
-                Text("Zuletzt geprüft am \(checked.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("settings.last-update-check")
-            }
+            Text(checked.map { "Zuletzt geprüft am \($0.formatted(date: .abbreviated, time: .shortened))" }
+                 ?? "Zuletzt geprüft · Noch keine Prüfung")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .accessibilityIdentifier("settings.last-update-check")
             Divider()
             HStack {
                 Text("Version \(AppIdentity.version)").fontWeight(.semibold)

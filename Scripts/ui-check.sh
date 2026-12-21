@@ -216,17 +216,19 @@ if $ax_available; then
     press settings.open
     verify --on account.username --exists
     verify --on settings.quit --exists
-    verify --on recognition.provider --exists
-    verify --on recognition.automatic-order --exists
-    verify --on recognition.automatic-fallback --exists
+    verify --on settings.start-at-login --exists
+    verify --on settings.automatic-updates --exists
+    verify --on settings.automatic-install --exists
+    verify --on settings.check-for-updates --exists
+    press settings.tab.recognition
+    verify --on recognition.jev.enabled --exists
+    verify --on recognition.jev.key --exists
+    verify --on recognition.claude.status --exists
+    verify --on recognition.apple.enabled --exists
     press settings.tab.meetings
     verify --on settings.time-band-start --exists
     verify --on settings.time-band-hours --exists
     verify --on settings.record-default --exists
-    press settings.tab.updates
-    verify --on settings.automatic-updates --exists
-    verify --on settings.automatic-install --exists
-    verify --on settings.check-for-updates --exists
     press settings.tab.mcp
     verify --on settings.mcp-config --exists
     press settings.tab.app
@@ -253,7 +255,6 @@ else
     snapshot 15-long-title --ui-test-times long-title
     snapshot 16-settings-recognition --ui-test-settings recognition
     snapshot 17-settings-meetings --ui-test-settings meetings
-    snapshot 18-settings-updates --ui-test-settings updates
     snapshot 19-settings-mcp --ui-test-settings mcp
     snapshot 20-settings-app --ui-test-settings app
     snapshot 21-settings-signed-out --ui-test-settings recognition --ui-test-signed-out

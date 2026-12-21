@@ -111,7 +111,47 @@ func providerChecks() async throws -> Int {
     try await RecognitionPipeline.run(quick: nil, detailed: { throw Invalid() }, apple: nil, emit: noDraft.accept)
     try require(!noDraft.progress.canSend, "both unavailable cannot send")
     try await processLifecycle()
-    return 8
+    try await jevConnectionChecks()
+    return 16
+}
+
+private func jevConnectionChecks() async throws {
+    let cases: [(Int, String, String?)] = [
+        (200, #"{"models":[{"name":"jev-latest"}]}"#, nil),
+        (200, #"{"unexpected":true}"#, "unerwartete Antwort"),
+        (401, "fixture", "Schlüssel abgelehnt"),
+        (403, "fixture", "Schlüssel abgelehnt"),
+        (402, "fixture", "Kein Jev-Guthaben"),
+        (429, "fixture", "Zu viele Anfragen"),
+        (503, "fixture", "gerade nicht bestätigen"),
+    ]
+    for (status, body, expected) in cases {
+        let jev = JevRecognition(key: "fixture-jev-abcd") { request in
+            try require(request.url?.absoluteString == "https://api.typesafe.ai/v1/models" &&
+                        request.httpMethod == "GET" && request.httpBody == nil &&
+                        request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-jev-abcd",
+                        "Jev check uses only the authenticated model catalogue")
+            let response = HTTPURLResponse(url: request.url!, statusCode: status,
+                                           httpVersion: nil, headerFields: nil)!
+            return (Data(body.utf8), response)
+        }
+        let failure: String?
+        do {
+            try await jev.checkConnection()
+            failure = nil
+        } catch { failure = error.localizedDescription }
+        try require(expected.map { failure?.contains($0) == true } ?? (failure == nil),
+                    "Jev check maps HTTP \(status) to the expected state")
+    }
+    let offline = JevRecognition(key: "fixture-jev-abcd") { _ in
+        throw URLError(.notConnectedToInternet)
+    }
+    do {
+        try await offline.checkConnection()
+        throw Invalid()
+    } catch let error as MeetingError {
+        try require(error.localizedDescription.contains("Keine Internetverbindung"), "Jev check identifies offline state")
+    }
 }
 
 private func processLifecycle() async throws {

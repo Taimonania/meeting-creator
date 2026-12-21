@@ -8,6 +8,15 @@ struct MeetingCreatorEntry {
     static func main() {
         var arguments = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-psn_") }
         #if DEBUG
+        if arguments.first == "--ui-test-jev-keychain", arguments.count == 2 {
+            do {
+                try RecognitionFixture.verifyKeychain(arguments[1])
+                return
+            } catch {
+                FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+        }
         if arguments.first == "--account-fixture" {
             do {
                 guard arguments.count >= 3 else { throw MeetingError.message("Provide a fixture directory and command.") }

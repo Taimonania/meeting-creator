@@ -2,6 +2,50 @@ import Foundation
 import MeetingCore
 
 enum RecognitionFixture {
+    enum JevCard: String {
+        case empty, saved, connected, failed
+    }
+
+    #if DEBUG
+    @MainActor
+    static func verifyKeychain(_ step: String) throws {
+        let account = "Jev.fixture.roundtrip"
+        let first = "fixture-jev-abcd"
+        let replacement = "replacement-jev-wxyz"
+        switch step {
+        case "write":
+            guard try RecognitionPreferences.readKey(account: account) == nil else {
+                throw MeetingError.message("The fixture keychain item already exists.")
+            }
+            do {
+                try RecognitionPreferences.saveKey(first, account: account)
+                guard try RecognitionPreferences.readKey(account: account) == first else {
+                    throw MeetingError.message("The fixture key could not be read after insert.")
+                }
+                try RecognitionPreferences.saveKey(replacement, account: account)
+                guard try RecognitionPreferences.readKey(account: account) == replacement else {
+                    throw MeetingError.message("The fixture key could not be read after update.")
+                }
+            } catch {
+                try RecognitionPreferences.deleteKey(account: account)
+                throw error
+            }
+            print("Fixture key inserted, read and replaced in the data-protection keychain.")
+        case "reopen":
+            let restored = try RecognitionPreferences.readKey(account: account)
+            try RecognitionPreferences.deleteKey(account: account)
+            guard restored == replacement, try RecognitionPreferences.readKey(account: account) == nil else {
+                throw MeetingError.message("The fixture key could not be reopened or removed.")
+            }
+            print("Fixture key reopened in a new process and removed from the keychain.")
+        case "presence":
+            let present = try RecognitionPreferences.readKey() != nil
+            print(present ? "Production Jev key present and readable." : "No production Jev key found in this keychain.")
+        default:
+            throw MeetingError.message("Choose write, reopen or presence for the Jev keychain test.")
+        }
+    }
+    #endif
     enum Mode: String, CaseIterable {
         case waiting, running, preview, corrected, done, failed, quickFailed, skipped
 

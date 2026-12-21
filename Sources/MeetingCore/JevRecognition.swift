@@ -11,6 +11,50 @@ public struct JevRecognition: Sendable {
         self.load = load
     }
 
+    public func checkConnection() async throws {
+        var request = URLRequest(url: URL(string: "https://api.typesafe.ai/v1/models")!,
+                                 cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await load(request)
+        } catch let error as URLError {
+            if error.code == .cancelled { throw CancellationError() }
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost:
+                throw MeetingError.message("Keine Internetverbindung. Prüfe dein Netzwerk.")
+            case .timedOut:
+                throw MeetingError.message("Jev antwortet nicht rechtzeitig. Versuche es erneut.")
+            case .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost:
+                throw MeetingError.message("Jev ist nicht erreichbar. Prüfe dein Netzwerk.")
+            default:
+                throw MeetingError.message("Die Verbindung zu Jev ist fehlgeschlagen.")
+            }
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode
+        switch status {
+        case 200:
+            guard let reply = try? JSONDecoder().decode(ModelCatalog.self, from: data), !reply.models.isEmpty else {
+                throw MeetingError.message("Jev hat eine unerwartete Antwort geliefert.")
+            }
+        case 401, 403:
+            throw MeetingError.message("Jev hat den Schlüssel abgelehnt. Prüfe oder ersetze ihn.")
+        case 402:
+            throw MeetingError.message("Kein Jev-Guthaben verfügbar. Prüfe dein TypeSafe-Konto.")
+        case 429:
+            throw MeetingError.message("Zu viele Anfragen an Jev. Versuche es später erneut.")
+        default:
+            throw MeetingError.message("Jev konnte die Verbindung gerade nicht bestätigen.")
+        }
+    }
+
+    private static let model = "jev-1.16.0"
+    private struct ModelCatalog: Decodable {
+        let models: [Model]
+        struct Model: Decodable { let name: String }
+    }
+
     private struct Answer: Decodable { let choice: String?; let noul: Double? }
     private struct Reply: Decodable { let answers: [String: Answer] }
 
@@ -90,7 +134,7 @@ public struct JevRecognition: Sendable {
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": "jev-1.16.0", "state": catalog.state(input, context: context), "questions": questions,
+            "model": Self.model, "state": catalog.state(input, context: context), "questions": questions,
         ])
         let (data, response) = try await load(request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {

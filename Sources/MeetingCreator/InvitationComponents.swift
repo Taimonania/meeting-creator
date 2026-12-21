@@ -45,7 +45,7 @@ struct WeekStrip: View {
 
     private var range: String {
         let last = calendar.date(byAdding: .day, value: -1, to: week.end) ?? week.start
-        let style = AppIdentity.dateStyle(calendar: calendar)
+        let style = AppIdentity.dateStyle(timeZone: calendar.timeZone)
         let shortDate = style.day().month(.abbreviated)
         let first = calendar.isDate(week.start, equalTo: last, toGranularity: .month)
             ? "\(week.start.formatted(style.day()))." : week.start.formatted(shortDate)
@@ -71,7 +71,7 @@ private struct DayTile: View {
     let choose: () -> Void
 
     var body: some View {
-        let style = AppIdentity.dateStyle(calendar: calendar)
+        let style = AppIdentity.dateStyle(timeZone: calendar.timeZone)
         Button(action: choose) {
             VStack(spacing: 1) {
                 Text(day.formatted(style.weekday(.abbreviated)).trimmingCharacters(in: CharacterSet(charactersIn: ".")))

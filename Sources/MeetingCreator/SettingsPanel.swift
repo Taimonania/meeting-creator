@@ -27,8 +27,9 @@ enum AppIdentity {
 
     static let locale = Locale(identifier: "de_DE")
 
-    static func dateStyle(calendar: Calendar = .autoupdatingCurrent) -> Date.FormatStyle {
-        Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+    static func dateStyle(timeZone: TimeZone = .autoupdatingCurrent) -> Date.FormatStyle {
+        // The ISO calendar used for week arithmetic changes the localized date field order.
+        Date.FormatStyle(locale: locale, calendar: Calendar(identifier: .gregorian), timeZone: timeZone)
     }
 
     static var timestampStyle: Date.FormatStyle {

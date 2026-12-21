@@ -518,7 +518,7 @@ struct CreatePanel: View {
     }
 
     private var scheduleSummary: String {
-        let style = AppIdentity.dateStyle(calendar: calendar).weekday(.abbreviated).day().month(.abbreviated)
+        let style = AppIdentity.dateStyle(timeZone: calendar.timeZone).weekday(.abbreviated).day().month(.abbreviated)
         let date = draft.day.formatted(style)
         let relative = context.dayLabel(draft.day)
         let day = ["heute", "morgen", "übermorgen"].contains(relative)

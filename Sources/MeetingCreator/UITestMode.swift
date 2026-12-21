@@ -91,6 +91,7 @@ struct UITestOptions {
     var snapshotOnly = false
     var activeSnapshot = false
     var verifyAccounts = false
+    var verifyAccountSettings = false
     var verifyTimeTabs = false
     var verifyEditShortcuts = false
     var verifyAutomaticUpdateIdle = false
@@ -134,6 +135,10 @@ struct UITestOptions {
                 filled = true
                 showPresets = false
             #if DEBUG
+            case "--ui-test-account-settings":
+                guard Authentication.usesAccountFixture else { throw MeetingError.message("The settings test requires --account-fixture.") }
+                verifyAccountSettings = true
+                settingsTab = .app
             case "--ui-test-accounts":
                 guard Authentication.usesAccountFixture else { throw MeetingError.message("The account UI test requires --account-fixture.") }
                 verifyAccounts = true
@@ -152,11 +157,11 @@ struct UITestOptions {
                 timeFixture = .normal
             case "--ui-test-settings":
                 guard let value = arguments.popFirst(), let tab = SettingsTab(rawValue: value) else {
-                    throw MeetingError.message("Choose app, recognition, meetings or mcp for --ui-test-settings.")
+                    throw MeetingError.message("Choose app, accounts, recognition, meetings or mcp for --ui-test-settings.")
                 }
                 settingsTab = tab
             case "--ui-test-sign-out-confirmation":
-                settingsTab = .meetings
+                settingsTab = .accounts
                 confirmSignOut = true
             case "--ui-test-back-navigation":
                 verifyBackNavigation = true

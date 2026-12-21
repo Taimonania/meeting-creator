@@ -14,6 +14,9 @@ final class MenuModel {
     var popoverMaxHeight: CGFloat = 600
     private(set) var accounts: [MeetingAccount] = []
     private(set) var activeAccount: MeetingAccount?
+    private(set) var defaultAccount: MeetingAccount?
+    private(set) var accountsNeedingSignIn: Set<CachedAccountSelection> = []
+    private var accountStatusRevision = 0
     var username: String?
     var displayName: String?
     var restoring = true
@@ -219,8 +222,7 @@ final class MenuModel {
             timeBandViewport = fixture.timeFixture?.axisViewport ?? .standard
             restoring = false
             if !signedOut {
-                username = fixture.session.username
-                displayName = "Alex Beispiel"
+                applyFixtureSession(fixture.session)
                 do { presets = try fixture.session.store.presets() }
                 catch { notice = error.localizedDescription }
             }
@@ -245,19 +247,36 @@ final class MenuModel {
         }
     }
 
+    private func applyFixtureSession(_ session: Session) {
+        username = session.username
+        displayName = "Alex Beispiel"
+        let account = session.account ?? MeetingAccount(selection: .init(accountID: "ui-fixture",
+            tenantID: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!),
+            username: session.username, organization: "Firma A")
+        activeAccount = account
+        defaultAccount = account
+        accounts = [account]
+    }
+
     private func restoreSession() async {
         defer { restoring = false }
         do {
             accounts = try auth?.accounts() ?? []
             guard let auth else { return }
             presets = try auth.globalStore().presets()
-            let authenticated = try await auth.session(remember: true)
-            apply(authenticated)
+            defaultAccount = auth.defaultAccount
+            guard let defaultAccount else { return }
+            do { apply(try await auth.session(account: defaultAccount, remember: true)) }
+            catch {
+                if Authentication.requiresSignIn(error) { accountsNeedingSignIn.insert(defaultAccount.selection) }
+            }
         } catch { /* Leave the account picker and sign-in available. */ }
     }
 
     private func apply(_ authenticated: Session) {
         activeAccount = authenticated.account
+        defaultAccount = authenticated.account
+        if let activeAccount { accountsNeedingSignIn.remove(activeAccount.selection) }
         username = authenticated.username
         displayName = auth?.displayName
     }
@@ -280,8 +299,7 @@ final class MenuModel {
         await action {
             if let fixture {
                 resetAccountState()
-                username = fixture.session.username
-                displayName = "Alex Beispiel"
+                applyFixtureSession(fixture.session)
                 presets = try fixture.session.store.presets()
                 return
             }
@@ -295,14 +313,50 @@ final class MenuModel {
         }
     }
 
+    func refreshAccountSignInStatus() async {
+        guard let auth, !restoring else { return }
+        let generation = accountGeneration
+        let revision = accountStatusRevision
+        await withTaskGroup(of: (CachedAccountSelection, Bool?).self) { group in
+            for account in accounts {
+                group.addTask { (account.selection, await auth.accountNeedsSignIn(account)) }
+            }
+            for await (selection, needsSignIn) in group {
+                guard !Task.isCancelled, generation == accountGeneration, revision == accountStatusRevision,
+                      accounts.contains(where: { $0.selection == selection }), let needsSignIn else { continue }
+                if needsSignIn { accountsNeedingSignIn.insert(selection) }
+                else { accountsNeedingSignIn.remove(selection) }
+            }
+        }
+    }
+
+    func reauthenticate(_ account: MeetingAccount) async {
+        if fixture != nil { await signIn(prompt: .login); return }
+        await action {
+            guard let auth else { return }
+            if let authenticated = try await auth.reauthenticate(account, asDefault: account == defaultAccount) {
+                resetAccountState()
+                apply(authenticated)
+            }
+            accounts = try auth.accounts()
+            accountStatusRevision += 1
+            accountsNeedingSignIn.remove(account.selection)
+        }
+    }
+
     @discardableResult
     func selectAccount(_ account: MeetingAccount) async -> Bool {
         guard account != activeAccount else { return true }
         await action {
             guard let auth else { return }
-            let authenticated = try await auth.session(account: account, remember: true)
-            resetAccountState()
-            apply(authenticated)
+            do {
+                let authenticated = try await auth.session(account: account, remember: true)
+                resetAccountState()
+                apply(authenticated)
+            } catch {
+                if Authentication.requiresSignIn(error) { accountsNeedingSignIn.insert(account.selection) }
+                throw error
+            }
         }
         return activeAccount?.selection == account.selection
     }
@@ -311,13 +365,15 @@ final class MenuModel {
         await action {
             let target = account ?? activeAccount
             if let target { try auth?.remove(target) }
-            if target?.selection.accountID == activeAccount?.selection.accountID {
+            if target?.selection.accountID == defaultAccount?.selection.accountID {
                 username = nil
                 displayName = nil
                 activeAccount = nil
+                defaultAccount = nil
                 resetAccountState()
             }
             accounts = try auth?.accounts() ?? []
+            accountsNeedingSignIn.formIntersection(accounts.map(\.selection))
         }
     }
 

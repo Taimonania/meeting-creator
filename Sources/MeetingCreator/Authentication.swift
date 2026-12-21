@@ -94,7 +94,29 @@ final class Authentication {
         return "Microsoft sign-in failed (MSAL \(value.code)\(details.isEmpty ? "" : ", " + details)). Check the sign-in or consent prompt."
     }
 
+    var defaultAccount: MeetingAccount? { try? context.resolve() }
+
     func accounts() throws -> [MeetingAccount] { try cache.allAccounts() }
+
+    static func requiresSignIn(_ error: Error) -> Bool {
+        #if DEBUG
+        if error is FixtureSignInRequired { return true }
+        #endif
+        let error = error as NSError
+        return error.domain == MSALErrorDomain && error.code == MSALError.interactionRequired.rawValue
+    }
+
+    func accountNeedsSignIn(_ account: MeetingAccount) async -> Bool? {
+        do {
+            _ = try await context.authorize(account, scopes: MSALAccountCache.scopes)
+            return false
+        } catch { return Self.requiresSignIn(error) ? true : nil }
+    }
+
+    func reauthenticate(_ account: MeetingAccount, asDefault: Bool) async throws -> Session? {
+        let token = try await context.add(prompt: .reauthenticate(account), remember: asDefault)
+        return asDefault ? try makeSession(token) : nil
+    }
 
     func requireCachedAccount(upn: String) throws { _ = try context.resolve(upn: upn) }
 
@@ -296,9 +318,14 @@ private final class MSALAccountCache: AccountTokenCache {
         parameters.promptType = switch prompt {
         case .standard: .default
         case .selectAccount: .selectAccount
-        case .login: .login
+        case .login, .reauthenticate: .login
         }
-        parameters.authority = authority
+        if case .reauthenticate(let account) = prompt {
+            parameters.loginHint = account.username
+            parameters.authority = try Self.authority(for: account.selection.tenantID)
+        } else {
+            parameters.authority = authority
+        }
         let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MSALResult, Error>) in
             app.acquireToken(with: parameters) { result, error in
                 Self.complete(result, error, continuation)

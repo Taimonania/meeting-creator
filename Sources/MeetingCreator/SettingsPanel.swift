@@ -373,6 +373,7 @@ private struct UpdateSettings: View {
     let updater: SPUStandardUpdaterController?
     let fixture: Bool
     @State private var automatic = false
+    @State private var automaticInstall = false
     @State private var canCheck = false
     @State private var checked: Date?
 
@@ -381,11 +382,18 @@ private struct UpdateSettings: View {
             if let engine = updater?.updater {
                 rows
                     .onReceive(engine.publisher(for: \.automaticallyChecksForUpdates)) { automatic = $0 }
+                    .onReceive(engine.publisher(for: \.automaticallyDownloadsUpdates)) { automaticInstall = $0 }
                     .onReceive(engine.publisher(for: \.canCheckForUpdates)) { canCheck = $0 }
                     .onReceive(engine.publisher(for: \.lastUpdateCheckDate)) { checked = $0 }
             } else {
                 rows
-                    .onAppear { if fixture { automatic = true; canCheck = true } }
+                    .onAppear {
+                        if fixture {
+                            automatic = true
+                            automaticInstall = true
+                            canCheck = true
+                        }
+                    }
             }
         }
     }
@@ -399,6 +407,13 @@ private struct UpdateSettings: View {
             .toggleStyle(.switch)
             .disabled(updater == nil && !fixture)
             .accessibilityIdentifier("settings.automatic-updates")
+            Toggle("Updates automatisch installieren", isOn: Binding(get: { automaticInstall }, set: {
+                automaticInstall = $0
+                updater?.updater.automaticallyDownloadsUpdates = $0
+            }))
+            .toggleStyle(.switch)
+            .disabled(!automatic || (updater == nil && !fixture))
+            .accessibilityIdentifier("settings.automatic-install")
             if let checked {
                 Text("Zuletzt geprüft am \(checked.formatted(date: .abbreviated, time: .shortened))")
                     .font(.system(size: 11)).foregroundStyle(.secondary)

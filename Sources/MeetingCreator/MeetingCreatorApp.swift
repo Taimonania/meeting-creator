@@ -12,6 +12,11 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     private let popover = NSPopover()
     private var statusItem: NSStatusItem!
     private var updater: SPUStandardUpdaterController?
+    private lazy var automaticUpdates = AutomaticUpdates { [weak self] in
+        guard let self else { return false }
+        return !model.popoverIsOpen && !popover.isShown && !model.busy && !model.restoring
+            && NSApp.modalWindow == nil && NSApp.keyWindow?.isVisible != true
+    }
     private var navigationMonitor: Any?
 
     private init(testOptions: UITestOptions?, fixture: UITestFixture?) {
@@ -61,7 +66,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
                 NSLog("Could not remove legacy dismissal data: %@", error.localizedDescription)
             }
             if Bundle.main.infoDictionary?["SUFeedURL"] != nil {
-                updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+                updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: automaticUpdates, userDriverDelegate: nil)
             }
         }
 
@@ -77,7 +82,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
             .frame(maxWidth: .infinity, alignment: .center)
         let host = NSHostingController(rootView: panel)
         let size = host.sizeThatFits(in: CGSize(width: MenuPanel.width, height: CGFloat.greatestFiniteMagnitude))
-        if let options = testOptions, options.snapshotOnly || options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs {
+        if let options = testOptions, options.snapshotOnly || options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs || options.verifyAutomaticUpdateIdle {
             let frame = NSRect(origin: .zero, size: size)
             let keyboardFixture = options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs
             let style: NSWindow.StyleMask = keyboardFixture ? [.titled, .nonactivatingPanel] : .borderless
@@ -97,6 +102,9 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
             }
             Task {
                 do {
+                    if options.verifyAutomaticUpdateIdle {
+                        try await UITestOptions.verifyAutomaticUpdateIdle()
+                    }
                     if options.verifyEditShortcuts {
                         try await Task.sleep(for: .milliseconds(150))
                         try await UITestOptions.verifyEditShortcuts(in: backingWindow, view: host.view,
@@ -217,6 +225,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     func popoverDidClose(_ notification: Notification) {
+        automaticUpdates.noteActivity()
         model.popoverIsOpen = false
         model.confirmingSignOut = false
         model.created = nil
@@ -245,7 +254,8 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
     }
 
     @objc private func togglePopover() {
-        guard let button = statusItem.button else { return }
+        guard !automaticUpdates.isInstalling, let button = statusItem.button else { return }
+        automaticUpdates.noteActivity()
         if popover.isShown {
             popover.performClose(nil)
         } else {

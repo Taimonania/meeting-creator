@@ -57,6 +57,7 @@ struct UITestOptions {
     var verifyAccounts = false
     var verifyTimeTabs = false
     var verifyEditShortcuts = false
+    var verifyAutomaticUpdateIdle = false
     var verifyBackNavigation = false
     var screenshot: URL?
 
@@ -90,6 +91,8 @@ struct UITestOptions {
                 filled = true
                 timeFixture = .normal
                 showPresets = false
+            case "--ui-test-automatic-update-idle":
+                verifyAutomaticUpdateIdle = true
             case "--ui-test-edit-shortcuts":
                 verifyEditShortcuts = true
                 filled = true
@@ -134,6 +137,37 @@ struct UITestOptions {
         if snapshotOnly && screenshot == nil {
             throw MeetingError.message("Provide --screenshot with --ui-test-snapshot-only.")
         }
+    }
+
+    @MainActor
+    static func verifyAutomaticUpdateIdle() async throws {
+        var popoverOpen = true
+        var automaticInstall = true
+        var installedAt: ContinuousClock.Instant?
+        let idleDelay = Duration.milliseconds(120)
+        let updates = AutomaticUpdates(idleDelay: idleDelay, retryInterval: .milliseconds(10)) { !popoverOpen }
+        updates.installWhenIdle(allowed: { automaticInstall }, install: { installedAt = .now })
+
+        try await Task.sleep(for: idleDelay + .milliseconds(30))
+        guard installedAt == nil else { throw MeetingError.message("An update interrupted an open popover.") }
+
+        popoverOpen = false
+        automaticInstall = false
+        updates.noteActivity()
+        try await Task.sleep(for: idleDelay + .milliseconds(30))
+        guard installedAt == nil else { throw MeetingError.message("An update ignored the automatic install switch.") }
+
+        automaticInstall = true
+        let closedAt = ContinuousClock.now
+        updates.noteActivity()
+        let deadline = closedAt + .seconds(2)
+        while installedAt == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let installedAt, updates.isInstalling, closedAt.duration(to: installedAt) >= idleDelay else {
+            throw MeetingError.message("The update should install after the closed popover's idle delay.")
+        }
+        print("Automatic installation waits for an enabled switch, a closed popover, and the full idle delay.")
     }
 
     @MainActor

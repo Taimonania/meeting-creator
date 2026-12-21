@@ -141,7 +141,7 @@ struct RecognitionSettings: View {
                         Text("Verbindung wird geprüft …").foregroundStyle(.secondary)
                     }
                 case .connected(let time):
-                    Label("Verbunden · \(time.formatted(date: .abbreviated, time: .shortened))", systemImage: "checkmark.circle")
+                    Label("Verbunden · \(time.formatted(AppIdentity.timestampStyle))", systemImage: "checkmark.circle")
                         .foregroundStyle(.green)
                         .help("Prüft den Zugriff auf den Modellkatalog. Der Katalog zeigt keinen Kontostand an.")
                 case .failed(let reason):

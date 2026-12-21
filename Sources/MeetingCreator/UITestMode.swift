@@ -56,6 +56,7 @@ struct UITestOptions {
     var settingsTab: SettingsTab?
     var confirmSignOut = false
     var snapshotOnly = false
+    var activeSnapshot = false
     var verifyAccounts = false
     var verifyTimeTabs = false
     var verifyEditShortcuts = false
@@ -138,6 +139,9 @@ struct UITestOptions {
                 showPresets = true
             case "--ui-test-snapshot-only":
                 snapshotOnly = true
+            case "--ui-test-active-snapshot":
+                snapshotOnly = true
+                activeSnapshot = true
             case "--screenshot":
                 guard let path = arguments.popFirst(), !path.isEmpty else {
                     throw MeetingError.message("Provide a PNG path for --screenshot.")
@@ -148,7 +152,7 @@ struct UITestOptions {
             }
         }
         if snapshotOnly && screenshot == nil {
-            throw MeetingError.message("Provide --screenshot with --ui-test-snapshot-only.")
+            throw MeetingError.message("Provide --screenshot with a snapshot option.")
         }
     }
 

@@ -25,6 +25,17 @@ enum AppIdentity {
             ?? Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "MeetingCreator"
     }
 
+    static let locale = Locale(identifier: "de_DE")
+
+    static func dateStyle(timeZone: TimeZone = .autoupdatingCurrent) -> Date.FormatStyle {
+        // The ISO calendar used for week arithmetic changes the localized date field order.
+        Date.FormatStyle(locale: locale, calendar: Calendar(identifier: .gregorian), timeZone: timeZone)
+    }
+
+    static var timestampStyle: Date.FormatStyle {
+        dateStyle().day().month(.abbreviated).year().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+    }
+
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "–" }
 
     static var executable: String {
@@ -415,23 +426,18 @@ private struct UpdateSettings: View {
             .toggleStyle(.switch)
             .disabled(!automatic || (updater == nil && !fixture))
             .accessibilityIdentifier("settings.automatic-install")
-            Text(checked.map { "Zuletzt geprüft am \($0.formatted(date: .abbreviated, time: .shortened))" }
+            Text(checked.map { "Zuletzt geprüft · \($0.formatted(AppIdentity.timestampStyle))" }
                  ?? "Zuletzt geprüft · Noch keine Prüfung")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .accessibilityIdentifier("settings.last-update-check")
-            Divider()
-            HStack {
-                Text("Version \(AppIdentity.version)").fontWeight(.semibold)
-                    .accessibilityIdentifier("settings.version")
-                Spacer()
-                Button("Jetzt prüfen") {
-                    if let updater { updater.checkForUpdates(nil) }
-                    else if fixture { checked = .now }
-                }
-                .buttonStyle(SettingsActionStyle())
-                .disabled(!canCheck)
-                .accessibilityIdentifier("settings.check-for-updates")
+            Button("Jetzt prüfen") {
+                if let updater { updater.checkForUpdates(nil) }
+                else if fixture { checked = .now }
             }
+            .buttonStyle(SettingsActionStyle())
+            .disabled(!canCheck)
+            .accessibilityIdentifier("settings.check-for-updates")
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 }
@@ -488,6 +494,7 @@ private struct AboutApp: View {
                     Text("Version \(AppIdentity.version)")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.version")
                 }
                 Spacer()
                 Image(systemName: "info.circle").foregroundStyle(.secondary)

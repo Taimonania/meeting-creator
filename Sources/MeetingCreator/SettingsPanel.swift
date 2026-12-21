@@ -235,6 +235,7 @@ struct SettingsPanel: View {
                     .accessibilityIdentifier("account.avatar.\(account.selection.accountID)")
                 }
             }
+            Spacer(minLength: 0)
             if let defaultAccount = model.defaultAccount {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Standard · \(defaultAccount.organization ?? defaultAccount.username)")
@@ -377,8 +378,14 @@ struct SettingsPanel: View {
                 .onAppear { cancelFocused = true }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) { accountActions(account) }.fixedSize()
-                    VStack(alignment: .leading, spacing: 6) { accountActions(account) }
+                    HStack(spacing: 6) {
+                        defaultSenderAction(account)
+                        signInActions(account)
+                    }.fixedSize()
+                    VStack(alignment: .leading, spacing: 6) {
+                        defaultSenderAction(account)
+                        HStack(spacing: 6) { signInActions(account) }
+                    }
                 }
                 .disabled(model.busy || model.restoring)
             }
@@ -388,13 +395,17 @@ struct SettingsPanel: View {
     }
 
     @ViewBuilder
-    private func accountActions(_ account: MeetingAccount) -> some View {
+    private func defaultSenderAction(_ account: MeetingAccount) -> some View {
         if account != model.defaultAccount {
             Button("Als Standardabsender") { Task { await model.selectAccount(account) } }
                 .buttonStyle(SettingsActionStyle())
                 .disabled(needsSignIn(account))
                 .accessibilityIdentifier("account.set-default")
         }
+    }
+
+    @ViewBuilder
+    private func signInActions(_ account: MeetingAccount) -> some View {
         Button("Erneut anmelden …") { Task { await model.reauthenticate(account) } }
             .buttonStyle(SettingsActionStyle())
             .accessibilityIdentifier("account.sign-in-again")

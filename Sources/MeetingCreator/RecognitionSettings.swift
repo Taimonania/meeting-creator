@@ -97,9 +97,6 @@ struct RecognitionSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             group("Schnelle Analyse · Jev", image: "bolt") {
-                Toggle("Schnelle Analyse erlauben", isOn: $model.recognitionOptions.jevEnabled)
-                    .toggleStyle(.switch).controlSize(.small)
-                    .accessibilityIdentifier("recognition.jev.enabled")
                 ProviderStatus(access: model.jevAccess, connection: model.jevConnection,
                                statusID: "recognition.jev.saved", checkID: "recognition.jev.check",
                                canCheck: model.jevKeySuffix != nil, check: checkJev) {
@@ -114,6 +111,9 @@ struct RecognitionSettings: View {
                             .disabled(model.jevConnection == .checking)
                     }
                 }
+                Toggle("Schnelle Analyse erlauben", isOn: $model.recognitionOptions.jevEnabled)
+                    .toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("recognition.jev.enabled")
                 if model.jevKeySuffix == nil || editingKey {
                     SecureField(editingKey ? "Neuen Jev-Schlüssel eingeben" : "Jev-Schlüssel", text: $key)
                         .textFieldStyle(.roundedBorder)

@@ -26,6 +26,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         if testOptions?.settingsTab != nil && testOptions?.verifyAccounts != true { model.page = .settings }
         else if testOptions?.showPresets == true { model.page = .presets }
         model.confirmingSignOut = testOptions?.confirmSignOut == true
+        model.recognitionFixture = testOptions?.recognitionFixture
     }
 
     static func main() {
@@ -229,14 +230,15 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         model.popoverIsOpen = false
         model.confirmingSignOut = false
         model.created = nil
-        model.showClaudeOffer = false
     }
 
     func popoverDidShow(_ notification: Notification) {
+        model.warmRecognition()
         capturePopover()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.stopRecognition()
         if let navigationMonitor { NSEvent.removeMonitor(navigationMonitor) }
         if let fixture { try? FileManager.default.removeItem(at: fixture.directory) }
     }
@@ -385,7 +387,7 @@ private struct MenuPanel: View {
                         ProgressView("Microsoft-Anmeldung wird geprüft …").controlSize(.small)
                     } else {
                         if !model.accounts.isEmpty {
-                            SenderMenu(model: model) { account in Task { await model.selectAccount(account) } }
+                            SenderMenu(model: model, selected: model.activeAccount) { account in Task { await model.selectAccount(account) } }
                         }
                         Button("Mit Microsoft anmelden") { Task { await model.signIn() } }
                             .buttonStyle(.borderedProminent)

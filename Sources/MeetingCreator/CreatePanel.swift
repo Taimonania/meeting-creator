@@ -9,7 +9,6 @@ struct CreatePanel: View {
         let id = UUID()
         let sentence: String
         let immediate: Bool
-        let preserveRecipients: Bool
         let generation: Int
     }
 
@@ -30,9 +29,22 @@ struct CreatePanel: View {
     @State private var request: ParseRequest?
     @State private var resolvedSentence: String?
     @State private var parsing = false
-    @State private var suggestedPeople: [DirectoryMatch] = []
     @State private var error: String?
-    @State private var showFallbackHint = false
+    @State private var progress = RecognitionProgress()
+    @State private var draftAccount: MeetingAccount?
+    @State private var previewReady = false
+    @State private var appleUsed = false
+    @State private var manualAfterFailure = false
+    @State private var confirmSender = false
+    @State private var started = false
+    @State private var corrections: Set<String> = []
+    @State private var flashID = UUID()
+
+    private var hasAnalysis: Bool {
+        request != nil || progress.quick != .waiting || progress.detailed != .waiting
+    }
+    private var unverified: Bool { progress.detailed == .failed && previewReady }
+    private var sender: MeetingAccount? { draftAccount ?? model.activeAccount }
     @State private var calendarError = false
     @State private var timeError: String?
     @State private var busyTimes: [CalendarBusyTime] = []
@@ -75,21 +87,39 @@ struct CreatePanel: View {
                 }
             }
         }
-        _draft = State(initialValue: draft)
+        let pendingFixture = model.recognitionFixture == .waiting || model.recognitionFixture == .running
+        _draft = State(initialValue: pendingFixture ? SentenceResolution(day: today, recording: model.recordNewMeetings) : draft)
         _weekDay = State(initialValue: draft.day)
         if model.filledFixture, let week = context.calendar.dateInterval(of: .weekOfYear, for: draft.day) {
             _busyTimes = State(initialValue: UITestFixture.busyTimes(in: week))
         }
         let initialSentence = model.filledFixture ? draft.sentence(using: context, recordingDefault: model.recordNewMeetings) : ""
         _sentence = State(initialValue: sentenceFixture?.text ?? initialSentence)
+        if let fixture = model.recognitionFixture {
+            _progress = State(initialValue: fixture.progress)
+            _previewReady = State(initialValue: fixture == .preview || fixture == .failed)
+            _parsing = State(initialValue: fixture == .running || fixture == .preview)
+            if fixture == .corrected { _corrections = State(initialValue: ["title", "time"]) }
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             sentenceField
-            card
+            card.disabled(parsing)
             sendSummary
             confirmation
+            if unverified || appleUsed || manualAfterFailure {
+                Label(appleUsed ? "Apple Intelligence (Notlösung, ungenau). Prüfe den Entwurf vor dem Senden."
+                      : (unverified ? "Claude Code ist ausgefallen. Prüfe den Jev-Entwurf vor dem Senden."
+                         : "Claude Code ist ausgefallen. Prüfe den manuell ausgefüllten Entwurf vor dem Senden."),
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.primary)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.yellow.opacity(0.2), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("recognition.warning")
+            }
             sendButton
         }
         .onChange(of: model.recordNewMeetings) {
@@ -104,7 +134,6 @@ struct CreatePanel: View {
                 request = nil
                 parsing = false
             }
-            suggestedPeople = []
             receipt = nil
             error = nil
         }
@@ -115,35 +144,64 @@ struct CreatePanel: View {
     private var sentenceField: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top, spacing: 8) {
-                Group {
-                    if parsing {
-                        ProgressView()
-                            .controlSize(.small)
-                            .accessibilityLabel("Satz wird verstanden …")
-                            .accessibilityIdentifier("sentence.parsing")
-                    } else {
-                        Image(systemName: "text.cursor").foregroundStyle(Color.accentColor)
-                            .accessibilityHidden(true)
-                    }
-                }
-                .frame(width: 14, height: SentenceScrollView.lineHeight)
+                Image(systemName: "text.cursor").foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                    .frame(width: 14, height: SentenceScrollView.lineHeight)
                 SentenceField(value: sentence, focusRequest: model.openCount + sentenceFocusRequest, isActive: model.page == .meeting,
                               onEdit: { if sentence != $0 { editSentence($0) } },
                               onFocus: { sentenceFocused = $0 }, onSubmit: submitSentence, onSend: send)
             }
             .padding(10)
             .modifier(InputSurface(focused: sentenceFocused))
-            if model.accounts.count > 1 {
-                SenderMenu(model: model) { account in
-                    Task {
-                        let original = sentence
-                        let text = senderCommand(in: original)?.text ?? original
-                        if await model.selectAccount(account), original == sentence { updateAfterSwitch(text) }
+            HStack(spacing: 9) {
+                if model.accounts.count > 1 {
+                    SenderMenu(model: model, selected: sender) { account in
+                        draftAccount = account
+                        Task { _ = await model.selectAccount(account) }
                     }
+                    .disabled(parsing)
                 }
+                Spacer(minLength: 0)
+                indicator("Schnell", image: "bolt", state: progress.quick)
+                indicator("Ausführlich", image: "magnifyingglass", state: progress.detailed)
             }
-
         }
+    }
+
+    private func indicator(_ name: String, image: String, state: RecognitionPhase) -> some View {
+        let status: String
+        let color: Color
+        switch state {
+        case .waiting: status = "Wartet"; color = .secondary
+        case .running: status = "Läuft"; color = .accentColor
+        case .done: status = "Fertig"; color = .green
+        case .failed: status = "Fehler"; color = .orange
+        case .skipped: status = "Übersprungen"; color = .secondary
+        }
+        return HStack(spacing: 3) {
+            Image(systemName: image)
+            Text(name)
+            Group {
+                switch state {
+                case .running: ProgressView().controlSize(.mini).scaleEffect(0.7)
+                case .done: Image(systemName: "checkmark")
+                case .failed: Image(systemName: "exclamationmark.circle")
+                case .waiting, .skipped: Image(systemName: "minus").opacity(0.55)
+                }
+            }.frame(width: 12, height: 12)
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name): \(status)")
+        .accessibilityIdentifier(name == "Schnell" ? "recognition.quick" : "recognition.detailed")
+        .help("\(name): \(status)")
+    }
+
+    private func flash(_ key: String) -> some View {
+        RoundedRectangle(cornerRadius: 5)
+            .fill(Color.accentColor.opacity(corrections.contains(key) ? 0.19 : 0))
+            .allowsHitTesting(false)
     }
 
     private var card: some View {
@@ -164,30 +222,14 @@ struct CreatePanel: View {
                 }
             TimeBand(time: time, initialViewport: model.timeBandViewport, busy: dayBusy.map(\.range), fixtureDragging: model.timeFixture == .dragging,
                      moveDay: moveDay, update: updateTime, edit: editTime)
+                .background(flash("time"))
             Divider()
             PeoplePicker(model: model, selection: Binding(get: { draft.selection }, set: {
                 draft.selection = $0
                 rewrite()
             }), accessibilityScope: "attendees", includePresets: true,
                           initiallyExpanded: model.filledFixture ? ["team alle"] : [])
-            if !suggestedPeople.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Vorgeschlagene Personen").font(.caption).foregroundStyle(.secondary)
-                    ChipFlow {
-                        ForEach(suggestedPeople) { match in
-                            let person = match.person
-                            personChoice(person, origin: match.origin) {
-                                draft.selection.add(.person(person))
-                                rewrite()
-                            }
-                            .accessibilityLabel("\(person.name) hinzufügen")
-                            .accessibilityIdentifier("attendees.suggestion.\(person.id)")
-                        }
-                    }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("attendees.suggestions")
-            }
+                .background(flash("people"))
 
         }
         .padding(13)
@@ -218,6 +260,7 @@ struct CreatePanel: View {
             .focused($focus, equals: .title)
             .modifier(InputSurface(focused: focus == .title, quiet: true))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(flash("title"))
             .accessibilityIdentifier("meeting.title")
 
             Toggle(isOn: Binding(get: { draft.recording != false }, set: {
@@ -232,6 +275,7 @@ struct CreatePanel: View {
             .toggleStyle(RecordingStamp())
             .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { stampWidth = $0 }
             .accessibilityLabel("Automatisch aufzeichnen und transkribieren")
+            .background(flash("recording"))
             .accessibilityIdentifier("meeting.record-automatically")
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { titleRowWidth = $0 }
@@ -249,9 +293,10 @@ struct CreatePanel: View {
     private var sendSummary: some View {
         let people = draft.selection.people
         return VStack(alignment: .leading, spacing: 5) {
-            if let account = model.activeAccount {
+            if let account = sender {
                 Label("Von \(model.accountLabel(account))", systemImage: "person.crop.circle")
                     .fontWeight(.semibold)
+                    .background(flash("sender"))
                     .accessibilityIdentifier("meeting.summary.sender")
             }
             if let missing = missingRequirement {
@@ -271,8 +316,7 @@ struct CreatePanel: View {
                 }
                 .foregroundStyle(.secondary)
             } else if missingRequirement == nil {
-                Label(suggestedPeople.isEmpty ? "Nur für dich" : "Übernimm eine vorgeschlagene Person, um sie einzuladen.",
-                      systemImage: "person")
+                Label("Nur für dich", systemImage: "person")
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("meeting.summary.people")
             }
@@ -288,32 +332,11 @@ struct CreatePanel: View {
     }
 
     @ViewBuilder private var summaryNotices: some View {
-        if model.showClaudeOffer {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Claude Code gefunden – für die Satzerkennung verwenden?")
-                    Button("Claude Code aktivieren") { model.recognitionOptions.claudeEnabled = true }
-                        .buttonStyle(.link)
-                        .accessibilityIdentifier("recognition.claude.opt-in")
-                }
-                Spacer(minLength: 0)
-                Button { model.showClaudeOffer = false } label: { Image(systemName: "xmark").padding(4) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Hinweis schließen")
-                    .accessibilityIdentifier("recognition.claude.dismiss-offer")
-            }
-            .onAppear { model.markClaudeOfferSeen() }
-        }
         if let message = error ?? model.notice {
             Label(message, systemImage: "exclamationmark.circle")
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier(error == nil ? "app.notice" : "sentence.error")
-        }
-        if showFallbackHint {
-            Text("Die Ersatz-Erkennung versteht einfache Sätze. Weitere Anbieter findest du unter Satzerkennung.")
-                .font(.caption).foregroundStyle(.secondary)
-                .accessibilityIdentifier("sentence.fallback")
         }
         if !draft.issues.isEmpty {
             ForEach(draft.issues) { issue in
@@ -403,7 +426,7 @@ struct CreatePanel: View {
 
     private var sendButton: some View {
         InvitationActionButton(label: model.busy ? "Wird gesendet …" : sendLabel, shortcut: .return, hint: "⌘↩",
-                               unavailable: missingRequirement != nil || model.busy || senderCommand(in: sentence) != nil, action: send)
+                               unavailable: missingRequirement != nil || model.busy, action: send)
             .accessibilityIdentifier("meeting.create")
     }
 
@@ -416,8 +439,8 @@ struct CreatePanel: View {
     }
 
     private var missingRequirement: String? {
-        if senderCommand(in: sentence) != nil { return "Kontowechsel mit Return bestätigen." }
-        if parsing { return "Satz wird verstanden …" }
+        if parsing { return "Analyse läuft …" }
+        if hasAnalysis && !progress.canSend && !manualAfterFailure { return "Kein freigegebener Entwurf verfügbar." }
         if model.pending != nil { return "Bestätige die Aufzeichnung des letzten Meetings." }
         if error != nil { return "Prüfe die Satzzeile." }
         if !draft.issues.isEmpty { return "Prüfe die offenen Personen oder Gruppen." }
@@ -523,12 +546,15 @@ struct CreatePanel: View {
     }
 
     private func rewrite(clearConfirmation: Bool = true) {
+        if clearConfirmation && progress.detailed == .failed && !previewReady {
+            manualAfterFailure = true
+        }
         if clearConfirmation { model.created = nil; model.notice = nil }
-        suggestedPeople.removeAll { person in draft.selection.people.contains { $0.id == person.id } }
         request = nil
         parsing = false
+        started = false
+        confirmSender = false
         error = nil
-        showFallbackHint = false
         timeError = nil
         sentence = draft.sentence(using: context, recordingDefault: model.recordNewMeetings)
         resolvedSentence = sentence
@@ -575,139 +601,151 @@ struct CreatePanel: View {
         return time.display(field)
     }
 
-    private func senderCommand(in text: String) -> (text: String, alias: String)? {
-        guard model.accounts.count > 1 else { return nil }
-        if text.lowercased().hasPrefix("als ") {
-            return ("", String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-        guard let range = text.range(of: " als ", options: [.caseInsensitive, .backwards]) else { return nil }
-        return (String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines),
-                String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    private func editSentence(_ text: String) {
-        guard senderCommand(in: text) == nil else {
-            sentence = text
-            request = nil
-            parsing = false
-            error = nil
-            suggestedPeople = []
-            model.created = nil
-            return
-        }
-        parse(text, immediate: false)
-    }
+    private func editSentence(_ text: String) { parse(text, immediate: false) }
 
     private func submitSentence() {
         guard !model.busy else { return }
-        guard let command = senderCommand(in: sentence) else {
-            parse(sentence, immediate: true)
-            return
-        }
-        do {
-            let account = try model.accountMatching(command.alias)
-            let submitted = sentence
-            Task {
-                guard await model.selectAccount(account), submitted == sentence else { return }
-                updateAfterSwitch(command.text)
-            }
-        } catch { self.error = error.localizedDescription }
-    }
-
-    private func updateAfterSwitch(_ text: String) {
-        if text.isEmpty || resolvedSentence == text {
-            sentence = resolvedSentence ?? text
-            error = nil
+        if resolvedSentence == sentence, !parsing {
+            confirmAnalyzedSender()
+        } else if started && parsing {
+            confirmSender = true
         } else {
-            parse(text, immediate: true, preserveRecipients: true)
+            parse(sentence, immediate: true)
+            confirmSender = true
         }
     }
 
-    private func parse(_ text: String, immediate: Bool, preserveRecipients: Bool = false) {
+    private func confirmAnalyzedSender() {
+        guard !unverified, !appleUsed, let selected = draftAccount, selected != model.activeAccount else { return }
+        Task { _ = await model.selectAccount(selected) }
+    }
+
+    private func parse(_ text: String, immediate: Bool) {
         sentence = text
         model.created = nil
         model.notice = nil
         error = nil
-        showFallbackHint = false
-        suggestedPeople = []
-        parsing = true
-        request = ParseRequest(sentence: text, immediate: immediate, preserveRecipients: preserveRecipients, generation: model.accountGeneration)
+        timeError = nil
+        corrections = []
+        progress = RecognitionProgress()
+        previewReady = false
+        appleUsed = false
+        manualAfterFailure = false
+        draftAccount = nil
+        resolvedSentence = nil
+        confirmSender = false
+        started = false
+        parsing = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if parsing {
+            request = ParseRequest(sentence: text, immediate: immediate, generation: model.accountGeneration)
+        } else {
+            request = nil
+            draft = .init(day: calendar.startOfDay(for: context.now), recording: model.recordNewMeetings)
+            weekDay = draft.day
+        }
     }
 
     private func interpret(_ request: ParseRequest?) async {
         guard let request else { return }
-        let input = request.sentence
-        if input.isEmpty {
-            draft = .init(day: calendar.startOfDay(for: context.now), recording: model.recordNewMeetings)
-            timeError = nil
-            weekDay = draft.day
-            parsing = false
-            return
-        }
-        parsing = true
         do {
-            if !request.immediate { try await Task.sleep(for: .milliseconds(600)) }
-            let presets = model.presets
+            if !request.immediate { try await Task.sleep(for: .milliseconds(200)) }
+            try Task.checkCancellation()
+            started = true
+            let input = request.sentence
+            let catalog = model.recognitionCatalog(included: draft.selection.people)
             let context = context
+            let session = Task { try await model.sentenceSession() }
+            defer { session.cancel() }
+            let quick: RecognitionPipeline.Analyze? = if let jev = model.jevAnalyzer() {
+                { try await jev.analyze(input, context: context, catalog: catalog) }
+            } else { nil }
             await model.waitForRecognition()
             try Task.checkCancellation()
-            let recognition = model.recognition()
-            let (fields, provider) = try await recognition.extract(input, context: context, presets: presets)
-            try Task.checkCancellation()
-            let previousSelection = draft.selection
-            let previouslySelected = previousSelection.people
-            let session = try await model.sentenceSession()
-            var resolved = try await context.resolve(fields, presets: presets, search: session.search)
-            for person in previouslySelected {
-                if resolved.selection.chips.contains(where: {
-                    if case .person(let picked) = $0 { return picked.id == person.id && picked.name == picked.email }
-                    return false
-                }) {
-                    resolved.selection.remove(.person(person))
-                    resolved.selection.add(.person(person))
+            let detailed: RecognitionPipeline.Analyze? = if model.isFixture {
+                { try RecognitionFixture.analyze(input, context: context, catalog: catalog) }
+            } else if let claude = model.warmClaude {
+                { try await claude.analyze(input, context: context, catalog: catalog) }
+            } else { nil }
+            let apple: RecognitionPipeline.Analyze? = if !model.isFixture && model.recognitionOptions.appleEnabled && OnDeviceSentence.isAvailable {
+                { try await OnDeviceSentence.analyze(input, context: context, catalog: catalog) }
+            } else { nil }
+            try await RecognitionPipeline.run(quick: quick, detailed: detailed, apple: apple) { event in
+                try Task.checkCancellation()
+                guard self.request?.id == request.id, model.accountGeneration == request.generation else {
+                    throw CancellationError()
+                }
+                switch event {
+                case .phase(let quick, let phase):
+                    if quick { progress.quick = phase }
+                    else { progress.detailed = phase }
+                case .preview(let meeting):
+                    try await apply(meeting, for: request, context: context, catalog: catalog, session: session, final: false)
+                    previewReady = true
+                case .final(let meeting, let apple):
+                    try await apply(meeting, for: request, context: context, catalog: catalog, session: session, final: true)
+                    appleUsed = apple
                 }
             }
-            if request.preserveRecipients {
-                var combined = previousSelection
-                for chip in resolved.selection.chips {
-                    combined.add(chip)
-                    if case .preset(let preset) = chip {
-                        for person in preset.people where resolved.selection.isExcluded(person) {
-                            combined.setExcluded(person, true)
-                        }
-                    }
-                }
-                resolved.selection = combined
-            }
-            try Task.checkCancellation()
             guard self.request?.id == request.id else { return }
-            try InvitationTime(start: resolved.minutes, duration: resolved.duration).checkCalendarDay(resolved.day, using: context)
-            showFallbackHint = provider == .fallback && fields.date == nil && fields.time == nil &&
-                fields.duration == nil && fields.attendees.isEmpty && fields.presets.isEmpty &&
-                fields.exclusions.isEmpty && fields.recording == nil
-            resolved.recording = resolved.recording ?? model.recordNewMeetings
-            draft = resolved
-            resolvedSentence = input
-            timeError = nil
-            weekDay = resolved.day
-            error = nil
+            if progress.quick == .running { progress.quick = .skipped }
             parsing = false
-            let lookup = InviteSuggestions(sentence: input, recognized: fields, presets: presets)
-            guard !lookup.terms.isEmpty else { return }
-            let local = (try? session.store.recentInvitees()) ?? []
-            let directory = try? await session.searchNameParts(lookup.terms)
-            guard !Task.isCancelled, self.request?.id == request.id else { return }
-            let candidates = (directory?.people ?? []) + local + presets.flatMap(\.people)
-            suggestedPeople = lookup.people(in: candidates, excluding: draft.selection).map { person in
-                directory?.matches.first(where: { $0.id == person.id }) ?? DirectoryMatch(person: person, sources: [])
+            started = false
+            resolvedSentence = input
+            self.request = nil
+            if !progress.canSend {
+                error = "Die Analyse konnte keinen gültigen Entwurf erstellen. Du kannst Titel, Zeit und Personen von Hand wählen."
             }
+            if confirmSender { confirmAnalyzedSender() }
         } catch {
             if !Task.isCancelled, self.request?.id == request.id {
                 self.error = error.localizedDescription
-                showFallbackHint = error is UnsupportedSentenceSyntax
                 parsing = false
+                started = false
+                progress.detailed = .failed
             }
         }
+    }
+
+    private func apply(_ meeting: RecognizedMeeting, for request: ParseRequest, context: MeetingSentence,
+                       catalog: RecognitionCatalog, session: Task<Session, any Error>, final: Bool) async throws {
+        let search: @Sendable (String) async throws -> [Person]
+        if let account = meeting.account, account != model.activeAccount {
+            if meeting.fields.attendees.contains(where: { !Person.isAddress($0) }) {
+                let target = try await model.sentenceSession(for: account)
+                search = target.search
+            } else { search = { _ in [] } }
+        } else if meeting.fields.attendees.contains(where: { !Person.isAddress($0) }) {
+            let active = try await session.value
+            search = active.search
+        } else { search = { _ in [] } }
+        var result = try await context.resolve(meeting.fields, presets: catalog.presets,
+                                               knownPeople: meeting.knownPeople, search: search)
+        try InvitationTime(start: result.minutes, duration: result.duration).checkCalendarDay(result.day, using: context)
+        try Task.checkCancellation()
+        guard self.request?.id == request.id, request.generation == model.accountGeneration else { throw CancellationError() }
+        result.recording = result.recording ?? model.recordNewMeetings
+        if final && previewReady {
+            var changes: Set<String> = []
+            if result.title != draft.title { changes.insert("title") }
+            if result.day != draft.day || result.minutes != draft.minutes || result.duration != draft.duration { changes.insert("time") }
+            if result.selection.chips.map(\.id) != draft.selection.chips.map(\.id) ||
+                result.selection.people.map(\.id) != draft.selection.people.map(\.id) { changes.insert("people") }
+            if result.recording != draft.recording { changes.insert("recording") }
+            if (meeting.account ?? model.activeAccount) != sender { changes.insert("sender") }
+            corrections = changes
+            let id = UUID()
+            flashID = id
+            Task {
+                try? await Task.sleep(for: .milliseconds(700))
+                guard flashID == id else { return }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { corrections = [] }
+            }
+        }
+        draftAccount = meeting.account
+        draft = result
+        weekDay = result.day
+        timeError = nil
+        error = nil
     }
 
     private func loadBusyTimes() async {
@@ -725,17 +763,18 @@ struct CreatePanel: View {
     }
 
     private func send() {
-        guard missingRequirement == nil, !model.busy, senderCommand(in: sentence) == nil, let minutes = draft.minutes,
+        guard missingRequirement == nil, !model.busy, let minutes = draft.minutes,
               let start = try? context.start(day: draft.day, minutes: minutes) else { return }
         let outgoing = MeetingDraft(title: draft.title, start: start, duration: draft.duration,
                                     people: draft.selection.people, recordingMode: draft.recording == false ? .off : .videoAndTranscript)
         let summary = scheduleSummary
         let opening = model.openCount
         let senderGeneration = model.accountGeneration
+        let targetAccount = sender
         let sentSentence = sentence
         Task {
             guard senderGeneration == model.accountGeneration else { return }
-            await model.create(outgoing)
+            await model.create(outgoing, account: targetAccount)
             guard senderGeneration == model.accountGeneration else { return }
             if model.created != nil || model.pending != nil {
                 let count = outgoing.people.count
@@ -747,7 +786,10 @@ struct CreatePanel: View {
                 if !model.popoverIsOpen || model.openCount != opening { model.created = nil }
                 draft = .init(day: calendar.startOfDay(for: context.now), recording: model.recordNewMeetings)
                 weekDay = draft.day
-                suggestedPeople = []
+                progress = RecognitionProgress()
+                previewReady = false
+                appleUsed = false
+                manualAfterFailure = false
                 rewrite(clearConfirmation: false)
                 sentence = ""
                 sentenceFocusRequest += 1
@@ -758,13 +800,14 @@ struct CreatePanel: View {
 
 struct SenderMenu: View {
     let model: MenuModel
+    let selected: MeetingAccount?
     let choose: (MeetingAccount) -> Void
 
     var body: some View {
         Menu {
             ForEach(model.accounts, id: \.selection) { account in
                 Button { choose(account) } label: {
-                    if account.selection == model.activeAccount?.selection {
+                    if account.selection == selected?.selection {
                         Label(model.accountLabel(account), systemImage: "checkmark")
                     } else {
                         Text(model.accountLabel(account))
@@ -772,7 +815,7 @@ struct SenderMenu: View {
                 }
             }
         } label: {
-            if let account = model.activeAccount {
+            if let account = selected {
                 Label("als \(model.accountAlias(account))", systemImage: "person.crop.circle")
                     .lineLimit(1)
             } else {

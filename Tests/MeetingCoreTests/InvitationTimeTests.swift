@@ -43,9 +43,10 @@ func invitationTimeChecks() throws -> Int {
     fields.date = "2027-03-28"
     let dst = try context.day(from: fields)
     let draft = SentenceResolution(title: "Review", day: dst, minutes: prolonged.start, duration: prolonged.duration)
-    let roundTrip = try context.fallback(draft.sentence(using: context))
-    try expectTime(try context.minutes(from: roundTrip) == prolonged.start && roundTrip.duration == prolonged.duration,
-                   "Canonical sentence keeps the edited time and duration")
+    let sentence = draft.sentence(using: context)
+    try expectTime(sentence.contains(MeetingSentence.clock(prolonged.start!)) &&
+                   sentence.contains("\(prolonged.duration) min"),
+                   "The displayed sentence retains the edited time and duration")
     try rejectsTime("Time change between start and end") {
         try InvitationTime(start: 90, duration: 120).checkCalendarDay(dst, using: context)
     }

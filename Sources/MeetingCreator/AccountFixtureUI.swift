@@ -22,25 +22,35 @@ extension UITestOptions {
         func field(_ id: String) throws -> NSTextField {
             view.layoutSubtreeIfNeeded()
             if let field = view.inputField(identifiedBy: id) { return field }
-            // SwiftUI can expose its native text field's identifier on the hosted wrapper.
-            func fields(in view: NSView) -> [NSTextField] {
-                (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields(in:))
-            }
-            if id == "meeting.sentence",
-               let field = fields(in: view).first(where: { $0.placeholderString?.hasPrefix("Sprint Review") == true }) {
-                return field
-            }
             throw MeetingError.message("Could not find fixture field \(id).")
         }
 
-        func write(_ text: String, into id: String, append: Bool = false) throws {
-            let field = try field(id)
-            guard window.makeFirstResponder(field), let editor = field.currentEditor() as? NSTextView else {
-                throw MeetingError.message("Could not focus fixture field \(id).")
+        func sentenceEditor(in root: NSView) -> SentenceTextView? {
+            (root as? SentenceTextView) ?? root.subviews.lazy.compactMap { sentenceEditor(in: $0) }.first
+        }
+
+        func sentenceText() -> String? {
+            view.layoutSubtreeIfNeeded()
+            return sentenceEditor(in: view)?.string
+        }
+
+        func write(_ text: String, into id: String) throws {
+            let editor: NSTextView
+            if id == "meeting.sentence" {
+                view.layoutSubtreeIfNeeded()
+                guard let sentence = sentenceEditor(in: view), window.makeFirstResponder(sentence) else {
+                    throw MeetingError.message("Could not focus fixture sentence.")
+                }
+                editor = sentence
+            } else {
+                let input = try field(id)
+                input.selectText(nil)
+                guard let fieldEditor = input.currentEditor() as? NSTextView else {
+                    throw MeetingError.message("Could not focus fixture field \(id) (enabled: \(input.isEnabled)).")
+                }
+                editor = fieldEditor
             }
-            let length = editor.string.utf16.count
-            let range = append ? NSRange(location: length, length: 0) : NSRange(location: 0, length: length)
-            editor.insertText(text, replacementRange: range)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         }
 
         func submit() throws {
@@ -78,24 +88,23 @@ extension UITestOptions {
         try write("UI B morgen 13:30 mit Team Alle", into: "meeting.sentence")
         try submit()
         try await wait("The initial sentence did not resolve.") {
-            (try? field("meeting.sentence").stringValue.contains("Team Alle")) == true
+            (try? field("attendees.search").isEnabled) == true
         }
-        try await Task.sleep(for: .milliseconds(400))
         try write("Suchperson", into: "attendees.search")
         try await Task.sleep(for: .milliseconds(650))
         try submit()
         try await wait("Person selected in A should be in the draft.") {
-            (try? field("meeting.sentence").stringValue.contains("anna@firma-a.example.invalid")) == true
+            (sentenceText()?.contains("anna@firma-a.example.invalid")) == true
         }
 
         await model.signIn(prompt: .selectAccount)
         try require(model.accounts == [a, b], "Adding B should retain A.")
         try require(await model.selectAccount(a), "Could not return to A after adding B.")
-        try write(" als Firma B", into: "meeting.sentence", append: true)
+        try write("UI B morgen 13:30 mit Team Alle und Anna als Firma B", into: "meeting.sentence")
         try submit()
         try await wait("Return in the sentence did not switch to B.") { model.activeAccount == b }
         try await wait("The sender command did not finish.") {
-            (try? field("meeting.sentence").stringValue.contains("als Firma B")) == false
+            (sentenceText()?.contains("als Firma B")) == true
         }
         try require(model.presets.map(\.name) == ["Team Alle"], "The shared preset should remain visible in B.")
         if let screenshot {
@@ -111,7 +120,7 @@ extension UITestOptions {
         try submit()
         try await wait("Return in the sentence did not switch to A.") { model.activeAccount == a }
         try await wait("The second sender command did not finish.") {
-            (try? field("meeting.sentence").stringValue.contains("als Firma A")) == false
+            (sentenceText()?.contains("als Firma A")) == true
         }
         try await Task.sleep(for: .milliseconds(350))
         try clickSend()

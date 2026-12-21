@@ -21,6 +21,7 @@ final class MenuModel {
     var notice: String?
     var created: CreatedMeeting?
     var pending: RecordingPending?
+    private var pendingAccount: MeetingAccount?
     var directoryScope = DirectoryScope.all {
         didSet {
             if fixture == nil { Authentication.preferences.set(directoryScope.rawValue, forKey: DirectoryScope.key) }
@@ -47,78 +48,72 @@ final class MenuModel {
     }
     var isFixture: Bool { fixture != nil || Authentication.usesAccountFixture }
     var recognitionOptions = RecognitionOptions() {
-        didSet {
-            guard !isFixture else { return }
-            RecognitionPreferences.options = recognitionOptions
-            if recognitionOptions.claudeEnabled { showClaudeOffer = false }
-            if oldValue.claudeEnabled != recognitionOptions.claudeEnabled ||
-                oldValue.claudeOverride != recognitionOptions.claudeOverride {
-                claudeReady = false
-                discoverInBackground()
-            }
-        }
+        didSet { if !isFixture { RecognitionPreferences.options = recognitionOptions } }
     }
     private(set) var claudeExecutable: URL?
-    private var claudeReady = false
+    private var claudeLogin: ClaudeLogin?
     private var discovery: Task<Void, Never>?
-    private var anthropicKey: String?
-    var showClaudeOffer = false
-    var hasAnthropicKey: Bool { anthropicKey != nil }
+    private var jevKey: String?
+    private(set) var warmClaude: WarmClaude?
+    var hasJevKey: Bool { jevKey != nil || recognitionFixture != nil }
+    var recognitionFixture: RecognitionFixture.Mode?
 
     var claudeStatus: String {
-        if claudeExecutable == nil { return "Status: nicht gefunden" }
-        if !recognitionOptions.claudeEnabled { return "Status: deaktiviert" }
-        if discovery != nil { return "Status: prüft Anmeldung …" }
-        return claudeReady ? "Status: bereit" : "Status: nicht angemeldet"
-    }
-
-    func recognition(preferred: SentenceProvider? = nil) -> SentenceRecognition {
-        if isFixture {
-            return SentenceRecognition(preferred: preferred ?? recognitionOptions.preferred, claude: nil, apiKey: nil,
-                                       appleAvailable: false)
-        }
-        return recognitionOptions.recognition(claude: claudeReady ? claudeExecutable : nil,
-                                              apiKey: anthropicKey, preferred: preferred)
-    }
-
-    var recognitionLabel: String {
-        switch recognition().provider {
-        case .claudeCode: "Erkennung: Claude Code (\(recognitionOptions.claudeModel.label))"
-        case .anthropic: "Erkennung: Anthropic API (\(recognitionOptions.apiModel.label))"
-        case let provider?: "Erkennung: \(provider.label)"
-        case nil: "Erkennung: Anbieter nicht verfügbar"
-        }
+        if isFixture { return "Angemeldet als alex@example.invalid" }
+        if discovery != nil { return "Anmeldung wird geprüft …" }
+        if claudeExecutable == nil { return "Claude Code installieren und anmelden." }
+        guard let claudeLogin, claudeLogin.usesSubscription else { return "In Claude Code anmelden." }
+        return claudeLogin.email.map { "Angemeldet als \($0)" } ?? "Angemeldet"
     }
 
     func waitForRecognition() async { await discovery?.value }
 
     private func discoverInBackground() {
-        discovery?.cancel()
         discovery = Task { [weak self] in
             await self?.discoverRecognition()
-            if !Task.isCancelled { self?.discovery = nil }
+            self?.discovery = nil
         }
     }
 
     func discoverRecognition() async {
         guard !isFixture else { return }
-        let override = recognitionOptions.claudeOverride
-        let enabled = recognitionOptions.claudeEnabled
-        let executable = await SentenceRecognition.findClaude(override: override)
-        var ready = false
-        if enabled, !Task.isCancelled, let executable { ready = await SentenceRecognition.hasClaudeSubscription(executable) }
-        guard !Task.isCancelled, override == recognitionOptions.claudeOverride,
-              enabled == recognitionOptions.claudeEnabled else { return }
+        let executable = await SentenceRecognition.findClaude()
+        let login = if let executable { await SentenceRecognition.login(executable) } else { nil as ClaudeLogin? }
+        guard !Task.isCancelled else { return }
+        if executable != claudeExecutable || login?.usesSubscription != claudeLogin?.usesSubscription {
+            warmClaude?.shutdown()
+            warmClaude = nil
+        }
         claudeExecutable = executable
-        claudeReady = ready
-        if !enabled && executable != nil && !RecognitionPreferences.showedClaudeOffer { showClaudeOffer = true }
+        claudeLogin = login
+        if let executable, login?.usesSubscription == true {
+            if warmClaude == nil { warmClaude = WarmClaude(executable: executable) }
+            await warmClaude?.warm()
+        }
     }
 
-    func markClaudeOfferSeen() { RecognitionPreferences.showedClaudeOffer = true }
-
-    func refreshAnthropicKey() throws {
+    func warmRecognition() {
         guard !isFixture else { return }
-        anthropicKey = try RecognitionPreferences.readKey()
+        if let warmClaude { Task { await warmClaude.warm() } }
+        else if discovery == nil { discoverInBackground() }
+    }
+
+    func stopRecognition() {
+        discovery?.cancel()
+        warmClaude?.shutdown()
+    }
+
+    func refreshJevKey() throws { if !isFixture { jevKey = try RecognitionPreferences.readKey() } }
+
+    func jevAnalyzer() -> JevRecognition? {
+        guard recognitionOptions.jevEnabled, let jevKey else { return nil }
+        return JevRecognition(key: jevKey)
+    }
+
+    func recognitionCatalog(included: [Person] = []) -> RecognitionCatalog {
+        let store = try? auth?.globalStore()
+        let recent = (try? store?.recentInvitees()) ?? []
+        return RecognitionCatalog(accounts: accounts, presets: presets, people: included + Array(recent.prefix(30)))
     }
 
     var filledFixture: Bool { fixture?.filled == true }
@@ -145,7 +140,7 @@ final class MenuModel {
             timeBandViewport = TimeBandViewport(start: defaults.object(forKey: Self.timeBandStartKey) as? Int ?? TimeBandViewport.standard.start,
                                                 hours: defaults.object(forKey: Self.timeBandHoursKey) as? Int ?? TimeBandViewport.standard.hours)
             recognitionOptions = RecognitionPreferences.options
-            try? refreshAnthropicKey()
+            try? refreshJevKey()
             discoverInBackground()
         }
         do {
@@ -269,21 +264,26 @@ final class MenuModel {
         return try await auth.directory(sender: activeAccount).lookup(.prefix(query), progress: progress)
     }
 
-    func sentenceSession() async throws -> Session {
-        try await session()
+    func sentenceSession(for account: MeetingAccount? = nil) async throws -> Session {
+        if let account, account != activeAccount, let auth {
+            return try await auth.session(account: account)
+        }
+        return try await session()
     }
 
     func busyTimes(in week: DateInterval) async throws -> [CalendarBusyTime] {
         try await session().service.busyTimes(in: week)
     }
 
-    func create(_ draft: MeetingDraft) async {
+    func create(_ draft: MeetingDraft, account: MeetingAccount? = nil) async {
         await action {
             created = nil
             pending = nil
-            do { created = try await session().create(draft) }
+            pendingAccount = nil
+            do { created = try await sentenceSession(for: account).create(draft) }
             catch let failure as RecordingPending {
                 pending = failure
+                pendingAccount = account ?? activeAccount
                 notice = failure.reason
             }
         }
@@ -292,7 +292,7 @@ final class MenuModel {
     func retryRecording() async {
         guard let pending else { return }
         await action {
-            created = try await session().service.retryRecording(pending)
+            created = try await sentenceSession(for: pendingAccount).service.retryRecording(pending)
             self.pending = nil
         }
     }

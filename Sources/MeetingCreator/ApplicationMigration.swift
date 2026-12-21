@@ -7,7 +7,7 @@ enum ApplicationMigration {
     static let legacyAppName = "Meeting Bar.app"
     private static let preferencesMarker = "MigratedMeetingBarPreferences"
     private static let preferenceKeys = [
-        "RecordNewMeetings", "SentenceRecognitionOptions", "ShowedClaudeOffer",
+        "RecordNewMeetings", "SentenceRecognitionOptions",
         "SUEnableAutomaticChecks", "SUAutomaticallyUpdate", "SUSendProfile",
     ]
 
@@ -21,7 +21,6 @@ enum ApplicationMigration {
                 if let value = legacy[key] { defaults.set(value, forKey: key) }
             }
         }
-        try RecognitionPreferences.migrateLegacyKey()
         defaults.set(true, forKey: preferencesMarker)
     }
 

@@ -351,27 +351,6 @@ struct Session {
     }
 
     func create(_ input: CreateInput) async throws -> CreatedMeeting {
-        if let sentence = input.sentence {
-            guard input.title == nil, input.start == nil, input.duration == nil,
-                  input.attendees == nil, input.presets == nil else {
-                throw MeetingError.message("Use sentence or the structured meeting fields.")
-            }
-            let context = MeetingSentence()
-            let presets = try store.presets()
-            let recognition = await RecognitionPreferences.recognition()
-            let (fields, _) = try await recognition.extract(sentence, context: context, presets: presets)
-            let result = try await context.resolve(fields, presets: presets, search: search)
-            if let issue = result.issues.first {
-                let addresses = issue.candidates.map(\.email).joined(separator: ", ")
-                throw MeetingError.message([issue.message, addresses].filter { !$0.isEmpty }.joined(separator: " "))
-            }
-            guard let minutes = result.minutes else { throw MeetingError.message("Uhrzeit fehlt.") }
-            let start = try context.start(day: result.day, minutes: minutes)
-            let mode = RecordingMode(automatic: input.recordAutomatically ?? result.recording,
-                                     legacyVideo: input.recordVideo, legacyTranscript: input.recordTranscript)
-            return try await create(.init(title: result.title, start: start, duration: result.duration,
-                                                  people: result.selection.people, recordingMode: mode))
-        }
         guard let title = input.title, let startText = input.start else {
             throw MeetingError.message("Provide title and start, or a sentence.")
         }
@@ -383,6 +362,39 @@ struct Session {
         let draft = MeetingDraft(title: title, start: start, duration: input.duration ?? 30,
                                  people: presetPeople + people, recordingMode: recordingMode)
         return try await create(draft)
+    }
+}
+
+extension Authentication {
+    func create(_ input: CreateInput, upn: String?) async throws -> CreatedMeeting {
+        guard let sentence = input.sentence else { return try await session(upn: upn).create(input) }
+        guard input.title == nil, input.start == nil, input.duration == nil,
+              input.attendees == nil, input.presets == nil else {
+            throw MeetingError.message("Use sentence or the structured meeting fields.")
+        }
+        let context = MeetingSentence()
+        let store = try globalStore()
+        let presets = try store.presets()
+        let availableAccounts = try accounts()
+        let catalog = RecognitionCatalog(accounts: availableAccounts, presets: presets,
+                                         people: (try? store.recentInvitees()) ?? [])
+        let recognized = try await RecognitionPreferences.analyze(sentence, context: context, catalog: catalog)
+        if let upn, let account = recognized.account, account.username.caseInsensitiveCompare(upn) != .orderedSame {
+            throw MeetingError.message("Der Absender im Satz stimmt nicht mit dem angegebenen Konto überein.")
+        }
+        let target = try await session(upn: upn, account: recognized.account)
+        let result = try await context.resolve(recognized.fields, presets: presets,
+                                               knownPeople: recognized.knownPeople, search: target.search)
+        if let issue = result.issues.first {
+            let addresses = issue.candidates.map(\.email).joined(separator: ", ")
+            throw MeetingError.message([issue.message, addresses].filter { !$0.isEmpty }.joined(separator: " "))
+        }
+        guard let minutes = result.minutes else { throw MeetingError.message("Uhrzeit fehlt.") }
+        let start = try context.start(day: result.day, minutes: minutes)
+        let mode = RecordingMode(automatic: input.recordAutomatically ?? result.recording,
+                                 legacyVideo: input.recordVideo, legacyTranscript: input.recordTranscript)
+        return try await target.create(.init(title: result.title, start: start, duration: result.duration,
+                                             people: result.selection.people, recordingMode: mode))
     }
 }
 

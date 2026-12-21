@@ -90,7 +90,7 @@ enum Commands {
             await MCP.run()
         case "create":
             let input = try parseCreate(positional)
-            let result = try await Authentication().session(upn: account).create(input)
+            let result = try await Authentication().create(input, upn: account)
             try output(result)
         case "search":
             try require(positional, count: 1)

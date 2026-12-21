@@ -29,7 +29,23 @@ enum TimeFixture: String, CaseIterable {
     }
 }
 
+enum SentenceFixture: String, CaseIterable {
+    case one = "1", four = "4", six = "6"
+
+    var text: String {
+        let start = "Sprint Review morgen um 10 Uhr mit Team Alle."
+        switch self {
+        case .one: return "Sprint Review morgen 10 Uhr mit Team Alle"
+        case .four:
+            return start + " Wir zeigen die Demo, besprechen offene Fragen und planen gemeinsam die nächsten Schritte für die kommende Woche."
+        case .six:
+            return SentenceFixture.four.text + " Bitte bringt zur Vorbereitung zwei Vorschläge mit. Zum Schluss verteilen wir die offenen Aufgaben und halten die nächsten Termine fest."
+        }
+    }
+}
+
 struct UITestOptions {
+    var sentenceFixture: SentenceFixture?
     var timeFixture: TimeFixture?
     var presetFixture: PresetFixture?
     var filled = false
@@ -49,6 +65,13 @@ struct UITestOptions {
         var arguments = arguments
         while let option = arguments.popFirst() {
             switch option {
+            case "--ui-test-sentence-lines":
+                guard let value = arguments.popFirst(), let fixture = SentenceFixture(rawValue: value) else {
+                    throw MeetingError.message("Choose 1, 4, or 6 for --ui-test-sentence-lines.")
+                }
+                sentenceFixture = fixture
+                timeFixture = .normal
+                filled = true
             case "--ui-test-times":
                 guard let value = arguments.popFirst(), let fixture = TimeFixture(rawValue: value) else {
                     throw MeetingError.message("Choose \(TimeFixture.allCases.map(\.rawValue).joined(separator: ", ")) for --ui-test-times.")
@@ -185,14 +208,13 @@ struct UITestOptions {
         try await sendKey(125, "\u{F701}")
         try await sendKey(36, "\r")
         try require(tokenEditor.string.isEmpty, "Return should accept the highlighted directory result.")
-        if let sentence = view.inputField(identifiedBy: "meeting.sentence") {
-            try require(sentence.stringValue.contains("carla@example.invalid"), "Down and Return should add the second match.")
-            try await sendKey(51, "\u{7F}")
-            try require(!sentence.stringValue.contains("carla@example.invalid"), "Backspace should remove the last person.")
-            print("Token navigation selected the second suggestion and removed it with Backspace.")
-        } else {
-            try await sendKey(51, "\u{7F}")
+        guard let sentence = sentenceField(in: view)?.editor else {
+            throw MeetingError.message("The sentence field is missing from the fixture.")
         }
+        try require(sentence.string.contains("carla@example.invalid"), "Down and Return should add the second match.")
+        try await sendKey(51, "\u{7F}")
+        try require(!sentence.string.contains("carla@example.invalid"), "Backspace should remove the last person.")
+        print("Token navigation selected the second suggestion and removed it with Backspace.")
         try await verifyTimeBandGestures(in: window, view: view, start: start, end: end)
         try require(window.makeFirstResponder(end), "The screenshot should show focus on end.")
         try await Task.sleep(for: .milliseconds(50))
@@ -219,21 +241,40 @@ struct UITestOptions {
         }
 
         view.layoutSubtreeIfNeeded()
+        if !presets {
+            guard let sentence = sentenceField(in: view), window.firstResponder === sentence.editor else {
+                throw MeetingError.message("The sentence should have focus when the composer opens.")
+            }
+            try await verifySentenceField(sentence, in: window, view: view)
+            window.selectKeyView(following: sentence.editor)
+            model.openCount += 1
+            let deadline = ContinuousClock.now + .seconds(1)
+            while window.firstResponder !== sentence.editor, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            guard window.firstResponder === sentence.editor else {
+                throw MeetingError.message("The sentence should regain focus when the composer reopens.")
+            }
+        }
         func fieldList(in view: NSView) -> [NSTextField] {
             (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap { fieldList(in: $0) }
         }
         func field(_ id: String) -> NSTextField? {
             if let native = view.inputField(identifiedBy: id) { return native }
-            let prefix = id == "meeting.sentence" ? "Sprint Review" : "z. B. Kernteam"
-            guard ["meeting.sentence", "presets.name"].contains(id) else { return nil }
-            return fieldList(in: view).first { $0.placeholderString?.hasPrefix(prefix) == true }
+            guard id == "presets.name" else { return nil }
+            return fieldList(in: view).first { $0.placeholderString?.hasPrefix("z. B. Kernteam") == true }
         }
         let fields = presets ? ["presets.name", "presets.people.search"]
             : ["time.input.start", "time.input.end", "time.input.duration", "attendees.search", "meeting.sentence"]
         for identifier in fields {
-            guard let field = field(identifier),
-                  window.makeFirstResponder(field),
-                  let editor = field.currentEditor() as? NSTextView else {
+            let editor: NSTextView
+            if identifier == "meeting.sentence", let sentence = sentenceField(in: view)?.editor,
+               window.makeFirstResponder(sentence) {
+                editor = sentence
+            } else if let field = field(identifier), window.makeFirstResponder(field),
+                      let fieldEditor = field.currentEditor() as? NSTextView {
+                editor = fieldEditor
+            } else {
                 throw MeetingError.message("Cannot focus \(identifier).")
             }
             try await Task.sleep(for: .milliseconds(50))
@@ -282,9 +323,8 @@ struct UITestOptions {
         }
 
         if !presets {
-            guard let field = field("meeting.sentence"),
-                  window.makeFirstResponder(field),
-                  let editor = field.currentEditor() as? NSTextView else {
+            guard let editor = sentenceField(in: view)?.editor,
+                  window.makeFirstResponder(editor) else {
                 throw MeetingError.message("The sentence field is missing for the send test.")
             }
             editor.insertText("UI fixture morgen 13:30", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
@@ -296,6 +336,74 @@ struct UITestOptions {
             }
             print("Command-Return sent a fixture meeting from the sentence field.")
         }
+    }
+
+    @MainActor
+    private static func sentenceField(in view: NSView) -> SentenceScrollView? {
+        (view as? SentenceScrollView) ?? view.subviews.lazy.compactMap { sentenceField(in: $0) }.first
+    }
+
+    @MainActor
+    private static func verifySentenceField(_ field: SentenceScrollView, in window: NSWindow, view: NSView) async throws {
+        let editor = field.editor
+        func require(_ condition: Bool, _ message: String) throws {
+            if !condition { throw MeetingError.message(message) }
+        }
+        func send(_ key: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) async throws {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                               context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                               isARepeat: false, keyCode: key) else {
+                throw MeetingError.message("Cannot construct a sentence-field key event.")
+            }
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let line = SentenceScrollView.lineHeight
+        let width = field.bounds.width
+        for (text, visible, full) in [("", 1, 1)] + SentenceFixture.allCases.map({ fixture in
+            let lines = Int(fixture.rawValue)!
+            return (fixture.text, min(4, lines), lines)
+        }) {
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            try await Task.sleep(for: .milliseconds(70))
+            view.layoutSubtreeIfNeeded()
+            let measured = field.metrics(at: width)
+            try require(measured.visible == CGFloat(visible) * line && measured.full == CGFloat(full) * line,
+                        "Expected \(visible)/\(full) sentence lines, got \(measured.visible / line)/\(measured.full / line).")
+            try require(field.bounds.height == measured.visible, "The field should be laid out at its capped height.")
+            let scroller = field.verticalScroller
+            let hasThumb = scroller?.isEnabled == true && (scroller?.knobProportion ?? 1) < 1
+            try require(hasThumb == (full > visible),
+                        "Scrollbar visibility should match overflow at \(visible)/\(full) lines.")
+            try require((field.contentView.layer?.mask != nil) == (full > visible),
+                        "Fade edges should appear only when text is clipped.")
+        }
+        func checkFade(at offset: CGFloat, top: Bool, bottom: Bool) throws {
+            field.contentView.scroll(to: CGPoint(x: 0, y: offset))
+            field.reflectScrolledClipView(field.contentView)
+            let colors = (field.contentView.layer?.mask as? CAGradientLayer)?.colors as? [CGColor]
+            try require(colors?.first?.alpha == (top ? 0 : 1) && colors?.last?.alpha == (bottom ? 0 : 1),
+                        "The fade should indicate the text beyond the visible edges at offset \(offset).")
+        }
+        try checkFade(at: 0, top: false, bottom: true)
+        try checkFade(at: line, top: true, bottom: true)
+        try checkFade(at: line * 2, top: true, bottom: false)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("Demo\r\n morgen\r10\nUhr\u{2028}mit Team Alle", forType: .string)
+        editor.selectAll(nil)
+        try require(editor.readSelection(from: pasteboard), "The editor did not accept plain text from the pasteboard.")
+        try require(editor.string == "Demo  morgen 10 Uhr mit Team Alle", "Pasted newlines did not become spaces.")
+        editor.insertText("UI fixture morgen 13:30", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await send(36, "\r")
+        try require(editor.string == "UI fixture morgen 13:30" && window.firstResponder === editor,
+                    "Return should keep the sentence and focus, without inserting a newline.")
+        try await send(48, "\t")
+        try require(window.firstResponder !== editor, "Tab should move out of the sentence field.")
+        try await send(48, "\u{19}", modifiers: .shift)
+        try require(window.firstResponder === editor, "Shift-Tab should move back into the sentence field.")
+        print("Sentence focus, Tab, Return, paste normalization, four-line cap, and overflow cues passed.")
     }
 
     @MainActor

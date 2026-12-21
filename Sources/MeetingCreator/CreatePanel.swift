@@ -3,7 +3,7 @@ import MeetingCore
 import SwiftUI
 
 struct CreatePanel: View {
-    private enum Focus: Hashable { case sentence, title, week }
+    private enum Focus: Hashable { case title, week }
 
     private struct ParseRequest: Identifiable {
         let id = UUID()
@@ -25,6 +25,8 @@ struct CreatePanel: View {
     @State private var stampWidth: CGFloat = 90
     @State private var draft: SentenceResolution
     @State private var sentence: String
+    @State private var sentenceFocused = false
+    @State private var sentenceFocusRequest = 0
     @State private var request: ParseRequest?
     @State private var resolvedSentence: String?
     @State private var parsing = false
@@ -42,7 +44,7 @@ struct CreatePanel: View {
     private var week: DateInterval { calendar.dateInterval(of: .weekOfYear, for: weekDay)! }
     private var time: InvitationTime { InvitationTime(start: draft.minutes, duration: draft.duration) }
 
-    init(model: MenuModel) {
+    init(model: MenuModel, sentenceFixture: SentenceFixture? = nil) {
         self.model = model
         let context = MeetingSentence()
         let today = context.calendar.startOfDay(for: context.now)
@@ -78,7 +80,8 @@ struct CreatePanel: View {
         if model.filledFixture, let week = context.calendar.dateInterval(of: .weekOfYear, for: draft.day) {
             _busyTimes = State(initialValue: UITestFixture.busyTimes(in: week))
         }
-        _sentence = State(initialValue: model.filledFixture ? draft.sentence(using: context, recordingDefault: model.recordNewMeetings) : "")
+        let initialSentence = model.filledFixture ? draft.sentence(using: context, recordingDefault: model.recordNewMeetings) : ""
+        _sentence = State(initialValue: sentenceFixture?.text ?? initialSentence)
     }
 
     var body: some View {
@@ -89,8 +92,6 @@ struct CreatePanel: View {
             confirmation
             sendButton
         }
-        .defaultFocus($focus, .sentence)
-        .onChange(of: model.openCount) { focus = .sentence }
         .onChange(of: model.recordNewMeetings) {
             if sentence.isEmpty { draft.recording = model.recordNewMeetings }
         }
@@ -113,28 +114,25 @@ struct CreatePanel: View {
 
     private var sentenceField: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Image(systemName: "text.cursor").foregroundStyle(Color.accentColor)
-                    .accessibilityHidden(true)
-                TextField("Sprint Review morgen 13:30 mit Team Alle …", text: Binding(
-                    get: { sentence },
-                    set: {
-                        guard sentence != $0 else { return }
-                        editSentence($0)
+            HStack(alignment: .top, spacing: 8) {
+                Group {
+                    if parsing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Satz wird verstanden …")
+                            .accessibilityIdentifier("sentence.parsing")
+                    } else {
+                        Image(systemName: "text.cursor").foregroundStyle(Color.accentColor)
+                            .accessibilityHidden(true)
                     }
-                ))
-                .textFieldStyle(.plain)
-                .focused($focus, equals: .sentence)
-                .onSubmit { submitSentence() }
-                .accessibilityLabel("Satzzeile")
-                .accessibilityIdentifier("meeting.sentence")
-                if parsing {
-                    Text("versteht …").font(.caption).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("sentence.parsing")
                 }
+                .frame(width: 14, height: SentenceScrollView.lineHeight)
+                SentenceField(value: sentence, focusRequest: model.openCount + sentenceFocusRequest, isActive: model.page == .meeting,
+                              onEdit: { if sentence != $0 { editSentence($0) } },
+                              onFocus: { sentenceFocused = $0 }, onSubmit: submitSentence, onSend: send)
             }
             .padding(10)
-            .modifier(InputSurface(focused: focus == .sentence))
+            .modifier(InputSurface(focused: sentenceFocused))
             if model.accounts.count > 1 {
                 SenderMenu(model: model) { account in
                     Task {
@@ -752,7 +750,7 @@ struct CreatePanel: View {
                 suggestedPeople = []
                 rewrite(clearConfirmation: false)
                 sentence = ""
-                focus = .sentence
+                sentenceFocusRequest += 1
             }
         }
     }

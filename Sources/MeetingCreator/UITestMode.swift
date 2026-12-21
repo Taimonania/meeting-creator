@@ -1,5 +1,22 @@
 import AppKit
 import MeetingCore
+import SwiftUI
+
+@MainActor
+final class TimeBandFixtureState {
+    var directoryResultIDs: Set<String> = []
+}
+
+private struct TimeBandFixtureKey: EnvironmentKey {
+    static let defaultValue: TimeBandFixtureState? = nil
+}
+
+extension EnvironmentValues {
+    var timeBandFixture: TimeBandFixtureState? {
+        get { self[TimeBandFixtureKey.self] }
+        set { self[TimeBandFixtureKey.self] = newValue }
+    }
+}
 
 enum PresetFixture: String {
     case empty, expanded, many, conflict
@@ -232,16 +249,44 @@ struct UITestOptions {
     }
 
     @MainActor
-    static func verifyTimeTabs(in window: NSWindow, view: NSView) async throws {
-        guard let start = view.inputField(identifiedBy: "time.input.start"),
-              let end = view.inputField(identifiedBy: "time.input.end"),
-              let duration = view.inputField(identifiedBy: "time.input.duration"),
-              let token = view.inputField(identifiedBy: "attendees.search") else {
+    private static func waitForTimeFixture(_ message: @autoclosure () -> String,
+                                           until condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { throw MeetingError.message(message()) }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    @MainActor
+    static func verifyTimeTabs(in window: NSWindow, view: NSView, fixture: TimeBandFixtureState) async throws {
+        let startID = "time.input.start"
+        let endID = "time.input.end"
+        let durationID = "time.input.duration"
+        let tokenID = "attendees.search"
+
+        // Let SwiftUI install its key-view proxies before asking AppKit to traverse them.
+        try await waitForTimeFixture("The time flag did not become ready in the fixture window.") {
+            guard window.isKeyWindow, let sentence = sentenceField(in: view),
+                  window.firstResponder === sentence.editor,
+                  let start = view.inputField(identifiedBy: startID) else { return false }
+            return start.previousValidKeyView != nil && [endID, durationID, tokenID].allSatisfy {
+                view.inputField(identifiedBy: $0) != nil
+            }
+        }
+        guard let start = view.inputField(identifiedBy: startID),
+              let end = view.inputField(identifiedBy: endID),
+              let duration = view.inputField(identifiedBy: durationID),
+              let token = view.inputField(identifiedBy: tokenID),
+              let preceding = start.previousValidKeyView,
+              let sentence = sentenceField(in: view)?.editor else {
             throw MeetingError.message("The invitation did not expose the time flag and attendee fields.")
         }
 
-        func focused(_ field: NSTextField) -> Bool {
-            window.firstResponder === field || (field.currentEditor() != nil && window.firstResponder === field.currentEditor())
+        func focused(_ target: NSView) -> Bool {
+            if window.firstResponder === target { return true }
+            guard let editor = (target as? NSControl)?.currentEditor() else { return false }
+            return window.firstResponder === editor
         }
 
         func fullySelected(_ field: NSTextField) -> Bool {
@@ -249,11 +294,7 @@ struct UITestOptions {
             return editor.selectedRange() == NSRange(location: 0, length: editor.string.utf16.count)
         }
 
-        func require(_ condition: Bool, _ message: String) throws {
-            if !condition { throw MeetingError.message(message) }
-        }
-
-        func sendKey(_ keyCode: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) async throws {
+        func sendKey(_ keyCode: UInt16, _ characters: String, modifiers: NSEvent.ModifierFlags = []) throws {
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                context: nil, characters: characters, charactersIgnoringModifiers: characters,
@@ -261,59 +302,70 @@ struct UITestOptions {
                 throw MeetingError.message("Could not construct a key event for the fixture window.")
             }
             window.sendEvent(event)
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        func sendTab(backward: Bool = false) async throws {
-            try await sendKey(48, backward ? "\u{19}" : "\t", modifiers: backward ? .shift : [])
         }
 
-        window.recalculateKeyViewLoop()
+        func tab(to field: NSTextField, backward: Bool = false, selectAll: Bool = false,
+                 _ message: String) async throws {
+            try sendKey(48, backward ? "\u{19}" : "\t", modifiers: backward ? .shift : [])
+            try await waitForTimeFixture(message) { focused(field) && (!selectAll || fullySelected(field)) }
+        }
+
         window.selectKeyView(preceding: start)
-        try require(!focused(start) && !focused(end) && !focused(duration), "A field before the flag needs focus.")
-        try await sendTab()
-        try require(focused(start), "Tab should enter the flag at start.")
+        try await waitForTimeFixture("A field before the flag needs focus.") {
+            focused(preceding) && !focused(start) && !focused(end) && !focused(duration)
+        }
+        try await tab(to: start, selectAll: true, "Tab should enter the flag at start and select its entire value.")
         guard let editor = start.currentEditor() as? NSTextView else {
             throw MeetingError.message("Start needs an active field editor.")
         }
-        try require(fullySelected(start), "Focus should select the entire start value. Selected range: \(editor.selectedRange()).")
         editor.string = "1030"
-        try await sendTab()
-        try require(focused(end) && fullySelected(end), "Tab should move to end and select its entire value.")
-        try require(start.stringValue == "10:30" && end.stringValue == "12:00", "Tab should commit start and preserve the duration.")
-        try await sendTab()
-        try require(focused(duration) && fullySelected(duration), "Tab should move to duration and select its entire value.")
-        try await sendTab(backward: true)
-        try require(focused(end), "Shift-Tab should move from duration to end.")
-        try await sendTab(backward: true)
-        try require(focused(start), "Shift-Tab should move from end to start.")
-        try await sendTab()
-        try await sendTab()
-        try await sendTab()
-        try require(focused(token), "Tab from duration should reach the attendee token field.")
-        try await sendTab(backward: true)
-        try require(focused(duration), "Shift-Tab from the next control should return to duration.")
+        try await tab(to: end, selectAll: true, "Tab should move to end and select its entire value.")
+        try await waitForTimeFixture("Tab should commit start and preserve the duration.") {
+            start.stringValue == "10:30" && end.stringValue == "12:00"
+        }
+        try await tab(to: duration, selectAll: true, "Tab should move to duration and select its entire value.")
+        try await tab(to: end, backward: true, "Shift-Tab should move from duration to end.")
+        try await tab(to: start, backward: true, "Shift-Tab should move from end to start.")
+        try await tab(to: end, "Tab should move from start to end.")
+        try await tab(to: duration, "Tab should move from end to duration.")
+        try await tab(to: token, "Tab from duration should reach the attendee token field.")
+        try await tab(to: duration, backward: true, "Shift-Tab from the next control should return to duration.")
 
-        guard window.makeFirstResponder(token),
-              let tokenEditor = token.currentEditor() as? NSTextView else {
+        guard window.makeFirstResponder(token) else {
             throw MeetingError.message("The attendee token field needs focus.")
         }
-        tokenEditor.insertText("Carla", replacementRange: NSRange(location: 0, length: 0))
-        try await Task.sleep(for: .milliseconds(500))
-        try require(tokenEditor.string == "Carla", "The token field should accept the directory query.")
-        try await sendKey(125, "\u{F701}")
-        try await sendKey(36, "\r")
-        try require(tokenEditor.string.isEmpty, "Return should accept the highlighted directory result.")
-        guard let sentence = sentenceField(in: view)?.editor else {
-            throw MeetingError.message("The sentence field is missing from the fixture.")
+        try await waitForTimeFixture("The attendee token field editor did not become ready.") {
+            focused(token) && token.currentEditor() != nil
         }
-        try require(sentence.string.contains("carla@example.invalid"), "Down and Return should add the second match.")
-        try await sendKey(51, "\u{7F}")
-        try require(!sentence.string.contains("carla@example.invalid"), "Backspace should remove the last person.")
+        var query = ""
+        for (code, letter): (UInt16, String) in [(8, "C"), (0, "a"), (15, "r"), (37, "l"), (0, "a")] {
+            query += letter
+            try sendKey(code, letter, modifiers: letter == "C" ? .shift : [])
+            try await waitForTimeFixture("The token field should accept the directory query \(query).") {
+                focused(token) && token.currentEditor()?.string == query
+            }
+        }
+        try await waitForTimeFixture("Both directory suggestions should be ready before navigating them. " +
+                                     "Received: \(fixture.directoryResultIDs.sorted().joined(separator: ", ")).") {
+            fixture.directoryResultIDs.isSuperset(of: ["carla.adler@example.invalid", "carla@example.invalid"])
+        }
+        try sendKey(125, "\u{F701}")
+        try sendKey(36, "\r")
+        try await waitForTimeFixture("Return should accept the highlighted directory result and clear the query.") {
+            token.currentEditor()?.string.isEmpty == true && sentence.string.contains("carla@example.invalid")
+        }
+        try sendKey(51, "\u{7F}")
+        try await waitForTimeFixture("Backspace should remove the last person.") {
+            !sentence.string.contains("carla@example.invalid")
+        }
         print("Token navigation selected the second suggestion and removed it with Backspace.")
         try await verifyTimeBandGestures(in: window, view: view, start: start, end: end)
-        try require(window.makeFirstResponder(end), "The screenshot should show focus on end.")
-        try await Task.sleep(for: .milliseconds(50))
-        try require(focused(end), "End should remain focused for the screenshot.")
+        guard window.makeFirstResponder(end) else {
+            throw MeetingError.message("The screenshot should show focus on end.")
+        }
+        try await waitForTimeFixture("End should remain focused for the screenshot.") {
+            focused(end) && fullySelected(end)
+        }
         print("Time flag Tab order, whole-value selection, and commit passed.")
     }
 
@@ -540,9 +592,12 @@ struct UITestOptions {
             if view.identifier?.rawValue == "time.band.track" { return view }
             return view.subviews.lazy.compactMap { track(in: $0) }.first
         }
-        try await Task.sleep(for: .milliseconds(120))
-        view.layoutSubtreeIfNeeded()
-        guard let band = track(in: view), band.bounds.width > 0 else {
+        try await waitForTimeFixture("The fixture could not locate the time band for mouse events.") {
+            view.layoutSubtreeIfNeeded()
+            guard let band = track(in: view) else { return false }
+            return band.window === window && band.bounds.width > 0
+        }
+        guard let band = track(in: view) else {
             throw MeetingError.message("The fixture could not locate the time band for mouse events.")
         }
 
@@ -554,18 +609,17 @@ struct UITestOptions {
             let bounds = bandBounds()
             return bounds.minX + CGFloat(minute - 480) / 720 * bounds.width
         }
+
         var eventNumber = 0
-        func gesture(from: CGFloat, to: CGFloat, holdAtEnd: Duration = .zero) async throws {
-            var events: [(NSEvent.EventType, CGFloat, Float)] = [(.leftMouseDown, from, 1)]
-            if from != to {
-                for step in 1...4 {
-                    events.append((.leftMouseDragged, from + (to - from) * CGFloat(step) / 4, 1))
-                }
+        func gesture(from: CGFloat, to: CGFloat, holdingUntil: (() -> Bool)? = nil) async throws {
+            // A click in a non-key AppKit window can be consumed by activation.
+            window.makeKey()
+            try await waitForTimeFixture("The fixture must be key before sending a time-band gesture.") {
+                window.isKeyWindow
             }
-            events.append((.leftMouseUp, to, 0))
-            for (type, x, pressure) in events {
-                if type == .leftMouseUp { try await Task.sleep(for: holdAtEnd) }
-                eventNumber += 1
+
+            eventNumber += 1
+            func send(_ type: NSEvent.EventType, at x: CGFloat, pressure: Float) async throws {
                 let location = CGPoint(x: x, y: bandBounds().midY)
                 guard let event = NSEvent.mouseEvent(with: type, location: location,
                                                      modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -573,29 +627,43 @@ struct UITestOptions {
                                                      clickCount: 1, pressure: pressure) else {
                     throw MeetingError.message("The fixture could not construct a mouse event.")
                 }
-                window.sendEvent(event)
-                try await Task.sleep(for: .milliseconds(50))
+                NSApp.postEvent(event, atStart: false)
+                // Pace pointer samples. The assertions below wait for the observed interval.
+                try await Task.sleep(for: .milliseconds(20))
+            }
+
+            try await send(.leftMouseDown, at: from, pressure: 1)
+            if from != to {
+                for step in 1...4 {
+                    try await send(.leftMouseDragged, at: from + (to - from) * CGFloat(step) / 4, pressure: 1)
+                }
+            }
+            if let holdingUntil {
+                try await waitForTimeFixture("Holding the drag near the edge did not scroll the band and extend the interval.",
+                                             until: holdingUntil)
+            }
+            try await send(.leftMouseUp, at: to, pressure: 0)
+        }
+
+        func check(_ expectedStart: String, _ expectedEnd: String, _ action: String) async throws {
+            try await waitForTimeFixture("\(action): expected \(expectedStart)–\(expectedEnd), saw \(start.stringValue)–\(end.stringValue).") {
+                start.stringValue == expectedStart && end.stringValue == expectedEnd
             }
         }
-        func check(_ expectedStart: String, _ expectedEnd: String, _ action: String) throws {
-            guard start.stringValue == expectedStart, end.stringValue == expectedEnd else {
-                throw MeetingError.message("\(action): expected \(expectedStart)–\(expectedEnd), saw \(start.stringValue)–\(end.stringValue).")
-            }
-        }
+
         try await gesture(from: x(795), to: x(795))
-        try check("13:15", "14:45", "Clicking the empty track keeps the duration")
+        try await check("13:15", "14:45", "Clicking the empty track keeps the duration")
         try await gesture(from: x(900), to: x(960))
-        try check("15:00", "16:00", "Dragging the empty track draws an interval")
+        try await check("15:00", "16:00", "Dragging the empty track draws an interval")
         try await gesture(from: x(930), to: x(960))
-        try check("15:30", "16:30", "Dragging the selection moves an interval")
+        try await check("15:30", "16:30", "Dragging the selection moves an interval")
         try await gesture(from: x(930) + 2, to: x(900) + 2)
-        try check("15:00", "16:30", "Dragging the leading handle resizes an interval")
+        try await check("15:00", "16:30", "Dragging the leading handle resizes an interval")
         try await gesture(from: x(990) - 2, to: x(1005) - 2)
-        try check("15:00", "16:45", "Dragging the trailing handle resizes an interval")
-        try await gesture(from: x(1140), to: x(1200) - 1, holdAtEnd: .milliseconds(400))
-        guard start.stringValue == "19:00", try InvitationTime.parseClock(end.stringValue) >= 1215 else {
-            throw MeetingError.message("Holding the drag near the edge did not scroll the band and extend the interval.")
-        }
+        try await check("15:00", "16:45", "Dragging the trailing handle resizes an interval")
+        let extendsPastEdge = { start.stringValue == "19:00" && ((try? InvitationTime.parseClock(end.stringValue)) ?? 0) >= 1215 }
+        try await gesture(from: x(1140), to: x(1200) - 1, holdingUntil: extendsPastEdge)
+        try await waitForTimeFixture("The interval should remain extended after releasing the drag.", until: extendsPastEdge)
         print("The time band passed click, draw, move, both resize gestures, and edge scrolling in its fixture window.")
     }
 

@@ -29,6 +29,8 @@ Cloud providers receive the sentence and the meeting context, including accounts
 
 ## CLI and MCP
 
+Under **Einstellungen** → **Meetings**, **Sprache der Aufzeichnung** sets the spoken language for Teams transcription. The default is German (Germany). CLI and MCP use the same setting. Override it with `--recording-language en-GB` or MCP's `recording_language`. Teams recording and transcription policies still apply.
+
 Sign in through the app first. The same executable handles CLI and MCP.
 
 ```sh

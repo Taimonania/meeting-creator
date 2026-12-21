@@ -81,10 +81,11 @@ enum Commands {
       presets
       mcp
       probe-accounts (read-only diagnostics for each locally cached account)
-      smoke-test EXPECTED_SIGN_IN_EMAIL
+      smoke-test EXPECTED_SIGN_IN_EMAIL [--recording-language TAG]
     TIME accepts HH:mm today, tomorrow HH:mm, yyyy-MM-dd HH:mm, or ISO 8601 with an offset.
     Automatic recording and transcription default to on. Use --record-automatically false to opt out.
     Legacy --record-video and --record-transcript options are accepted in v0.1.4. Either false opts out.
+    Use --recording-language TAG with create to override the Meetings preference (de-DE by default).
     Use --account UPN with create, search, presets or smoke-test to override the active account.
     Sign in from the MeetingCreator menu before making Graph calls.
     """
@@ -110,15 +111,22 @@ enum Commands {
             if let account { try authentication.requireCachedAccount(upn: account) }
             try output(authentication.globalStore().presets())
         case "smoke-test":
-            try require(positional, count: 1)
+            let language: RecordingLanguage
+            if positional.count == 3, positional[1] == "--recording-language" {
+                language = try recordingLanguage([positional[2]]) ?? .german
+            } else {
+                try require(positional, count: 1)
+                language = RecordingLanguagePreference.value
+            }
             let session = try await Authentication().session(upn: account)
             guard Person.isAddress(session.username),
                   session.username.caseInsensitiveCompare(positional[0]) == .orderedSame else {
                 throw MeetingError.message("The smoke-test address must match the signed-in account.")
             }
             let organizer = Person(name: session.username, email: session.username)
-            let result = try await session.service.smokeTest(organizer: organizer)
-            try output(SmokeOutput(verified: result.recordAutomatically, deleted: true))
+            let result = try await session.service.smokeTest(organizer: organizer, recordingLanguage: language)
+            try output(SmokeOutput(verified: result.recordAutomatically, deleted: true,
+                                   recordingLanguage: result.recordingLanguage))
         default: throw MeetingError.message(help)
         }
     }
@@ -144,7 +152,7 @@ enum Commands {
         var values: [String: [String]] = [:]
         for index in stride(from: 0, to: args.count, by: 2) {
             let option = args[index]
-            guard ["--sentence", "--title", "--duration", "--start", "--attendee", "--preset", "--record-automatically", "--record-video", "--record-transcript"].contains(option),
+            guard ["--sentence", "--title", "--duration", "--start", "--attendee", "--preset", "--record-automatically", "--recording-language", "--record-video", "--record-transcript"].contains(option),
                   !args[index + 1].hasPrefix("--") else {
                 throw MeetingError.message(help)
             }
@@ -171,8 +179,17 @@ enum Commands {
         return CreateInput(title: titles.first, start: starts.first, sentence: sentences.first, duration: minutes,
                            attendees: values["--attendee"], presets: values["--preset"],
                            recordAutomatically: try recordingFlag("--record-automatically", in: values),
+                           recordingLanguage: try recordingLanguage(values["--recording-language"]),
                            recordVideo: try recordingFlag("--record-video", in: values),
                            recordTranscript: try recordingFlag("--record-transcript", in: values))
+    }
+
+    private static func recordingLanguage(_ values: [String]?) throws -> RecordingLanguage? {
+        guard let values else { return nil }
+        guard values.count == 1, let language = RecordingLanguage(languageTag: values[0]) else {
+            throw MeetingError.message("Use --recording-language once with a supported Teams language tag, e.g. de-DE or en-GB.")
+        }
+        return language
     }
 
     private static func recordingFlag(_ flag: String, in values: [String: [String]]) throws -> Bool? {
@@ -197,5 +214,6 @@ enum Commands {
     private struct SmokeOutput: Encodable {
         let verified: Bool
         let deleted: Bool
+        let recordingLanguage: RecordingLanguage?
     }
 }

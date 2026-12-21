@@ -40,6 +40,11 @@ final class MenuModel {
             if !isFixture { UserDefaults.standard.set(recordNewMeetings, forKey: Self.recordingDefaultKey) }
         }
     }
+    var recordingLanguage = RecordingLanguage.german {
+        didSet {
+            if !isFixture { RecordingLanguagePreference.value = recordingLanguage }
+        }
+    }
     private static let timeBandStartKey = "TimeBandStart"
     private static let timeBandHoursKey = "TimeBandHours"
     var timeBandViewport = TimeBandViewport.standard {
@@ -231,6 +236,7 @@ final class MenuModel {
         directoryScope = DirectoryScope.read(from: Authentication.preferences)
         if !isFixture {
             recordNewMeetings = UserDefaults.standard.object(forKey: Self.recordingDefaultKey) as? Bool ?? true
+            recordingLanguage = RecordingLanguagePreference.value
             let defaults = UserDefaults.standard
             timeBandViewport = TimeBandViewport(start: defaults.object(forKey: Self.timeBandStartKey) as? Int ?? TimeBandViewport.standard.start,
                                                 hours: defaults.object(forKey: Self.timeBandHoursKey) as? Int ?? TimeBandViewport.standard.hours)
@@ -476,5 +482,15 @@ final class MenuModel {
         defer { busy = false }
         do { try await work() }
         catch { notice = Authentication.message(error) }
+    }
+}
+
+@MainActor
+enum RecordingLanguagePreference {
+    private static let key = "MeetingRecordingLanguage"
+
+    static var value: RecordingLanguage {
+        get { Authentication.preferences.string(forKey: key).flatMap(RecordingLanguage.init(languageTag:)) ?? .german }
+        set { Authentication.preferences.set(newValue.rawValue, forKey: key) }
     }
 }

@@ -15,6 +15,10 @@ enum MCP {
              ], "duration": ["type": "integer", "minimum": 1, "maximum": 1440, "default": 30],
               "attendees": stringArray, "presets": stringArray,
               "record_automatically": ["type": "boolean", "default": true, "description": "Automatically start recording and transcription together."],
+              "recording_language": [
+                "type": "string", "enum": RecordingLanguage.allCases.map(\.rawValue),
+                "description": "Teams spoken language. Omit to use the Meetings preference (German by default).",
+              ],
               "record_video": ["type": "boolean", "description": "Legacy through v0.1.4. False opts out of automatic capture."],
               "record_transcript": ["type": "boolean", "description": "Legacy through v0.1.4. False opts out of automatic capture."],
              ], [],

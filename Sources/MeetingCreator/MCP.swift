@@ -96,7 +96,7 @@ enum MCP {
             data = try Commands.json(authentication.globalStore().presets())
         case "create_meeting":
             let input = try JSONDecoder().decode(CreateInput.self, from: JSONSerialization.data(withJSONObject: args))
-            let result = try await authentication.session(upn: account).create(input)
+            let result = try await authentication.create(input, upn: account)
             data = try Commands.json(result)
         default: throw MeetingError.message("Unknown tool.")
         }

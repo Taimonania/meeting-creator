@@ -46,6 +46,7 @@ enum SentenceFixture: String, CaseIterable {
 
 struct UITestOptions {
     var sentenceFixture: SentenceFixture?
+    var recognitionFixture: RecognitionFixture.Mode?
     var timeFixture: TimeFixture?
     var presetFixture: PresetFixture?
     var filled = false
@@ -66,6 +67,12 @@ struct UITestOptions {
         var arguments = arguments
         while let option = arguments.popFirst() {
             switch option {
+            case "--ui-test-analysis":
+                guard let value = arguments.popFirst(), let mode = RecognitionFixture.Mode(rawValue: value) else {
+                    throw MeetingError.message("Choose \(RecognitionFixture.Mode.allCases.map(\.rawValue).joined(separator: ", ")) for --ui-test-analysis.")
+                }
+                recognitionFixture = mode
+                filled = true
             case "--ui-test-sentence-lines":
                 guard let value = arguments.popFirst(), let fixture = SentenceFixture(rawValue: value) else {
                     throw MeetingError.message("Choose 1, 4, or 6 for --ui-test-sentence-lines.")

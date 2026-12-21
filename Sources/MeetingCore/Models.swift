@@ -11,7 +11,10 @@ public struct Person: Codable, Hashable, Identifiable, Sendable {
     }
 
     public static func isAddress(_ value: String) -> Bool {
-        value.wholeMatch(of: /[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+/) != nil
+        let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty,
+              parts[1].dropFirst().dropLast().contains(".") else { return false }
+        return !parts.joined().contains { $0.isWhitespace || ",;<>".contains($0) }
     }
 }
 

@@ -327,12 +327,12 @@ private func migratesLegacyPresetsAndSettingsOnce() throws {
 @main
 struct MeetingCoreChecks {
     static func main() async throws {
-        if CommandLine.arguments.dropFirst().elementsEqual(["--on-device-smoke"]) {
-            try await onDeviceSmoke()
+        if CommandLine.arguments.dropFirst().first == "--recognition-speed" {
+            try await recognitionSpeed(Array(CommandLine.arguments.dropFirst(2)))
             return
         }
-        if CommandLine.arguments.dropFirst().elementsEqual(["--compare-sentence-providers"]) {
-            try await compareSentenceProviders()
+        if CommandLine.arguments.dropFirst().elementsEqual(["--on-device-smoke"]) {
+            try await onDeviceSmoke()
             return
         }
         try recoversOnlyUnambiguousAccountsUnlessSignedOut()
@@ -354,12 +354,11 @@ struct MeetingCoreChecks {
         try await calendarViewReadsBusyBlocksAcrossPages()
         let count = try await sentenceChecks()
         let providerCount = try await providerChecks()
-        let suggestionCount = try inviteSuggestionChecks()
         let timeCount = try invitationTimeChecks()
         let viewportCount = try timeBandViewportChecks()
         let gestureCount = try timeBandGestureChecks()
         let axisCount = try timeBandAxisChecks()
-        print("17 Meeting Core checks, \(count) sentence cases, \(providerCount) provider cases, \(suggestionCount) suggestion cases, \(timeCount) invitation time cases, \(viewportCount) time band viewport cases, \(gestureCount) time band gesture cases, and \(axisCount) axis layouts passed.")
+        print("17 Meeting Core checks, \(count) sentence cases, \(providerCount) provider cases, \(timeCount) invitation time cases, \(viewportCount) time band viewport cases, \(gestureCount) time band gesture cases, and \(axisCount) axis layouts passed.")
     }
 }
 

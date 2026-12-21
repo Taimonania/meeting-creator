@@ -19,14 +19,13 @@ By default, **Personensuche** searches all signed-in directories and shows the s
 
 ## Sentence recognition
 
-Open your avatar → **Einstellungen** → **Erkennung**. **Automatisch** uses the first enabled, available provider in this order.
+Open your avatar → **Einstellungen** → **Erkennung**.
 
-1. **Claude Code** requires opt-in and a signed-in Claude subscription. On an error or timeout, automatic mode tries the next available provider.
-2. **Apple Intelligence** runs locally on supported Macs with macOS 26+. Set macOS and Siri to the same supported language. [Apple Intelligence requirements](https://support.apple.com/en-us/121115)
-3. **Anthropic API** requires opt-in and an API key stored in Keychain. Requests are billed to that key.
-4. **Einfache Erkennung** handles common German phrases locally.
+1. **Jev** can fill a provisional draft when enabled with a key stored in Keychain.
+2. **Claude Code** uses a signed-in Claude subscription and warm Haiku streams to verify the draft. The Send button waits for Claude. If Claude fails, the app marks any remaining Jev draft as unverified.
+3. **Apple Intelligence** is an optional, less accurate fallback on supported Macs when Claude Code is unavailable. Use the same supported language for macOS and Siri. [Apple Intelligence requirements](https://support.apple.com/en-us/121115)
 
-Cloud providers receive the sentence and the names of your presets. The popover, CLI, and MCP share this setting.
+Cloud providers receive the sentence and the meeting context, including accounts, presets and a limited set of known people. The CLI and MCP use the detailed analysis or the enabled Apple fallback for sentence input. Structured fields do not need an AI provider.
 
 ## CLI and MCP
 

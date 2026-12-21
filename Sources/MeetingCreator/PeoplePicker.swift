@@ -9,6 +9,7 @@ struct PeoplePicker: View {
     var includePresets = false
     var showPersonAvatars = false
     var initiallyExpanded: Set<String> = []
+    @Environment(\.timeBandFixture) private var timeBandFixture
     @State private var expanded: Set<String> = []
     @State private var query = ""
     @State private var matches: [DirectoryMatch] = []
@@ -133,6 +134,7 @@ struct PeoplePicker: View {
         matchedGeneration = search.generation
         if let selected, let index = suggestions.firstIndex(where: { $0.id == selected }) { highlighted = index }
         searchStatus = results.warning
+        timeBandFixture?.directoryResultIDs = Set(results.matches.map(\.id))
     }
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }

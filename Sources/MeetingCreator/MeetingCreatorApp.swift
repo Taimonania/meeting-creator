@@ -75,8 +75,10 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         NSApp.mainMenu = Self.editMenu()
         // Own the popover size so it can shrink when the visible SwiftUI content changes.
         updatePopoverHeight(on: NSScreen.main)
+        let timeBandFixture = testOptions?.verifyTimeTabs == true ? TimeBandFixtureState() : nil
         let panel = MenuPanel(model: model, updater: updater, options: testOptions)
             .environment(\.locale, AppIdentity.locale)
+            .environment(\.timeBandFixture, timeBandFixture)
             .frame(width: MenuPanel.width)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self] height in
@@ -97,6 +99,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
             // A hidden non-activating panel can become key for keyboard tests and native control rendering.
             if keyboardFixture {
                 backingWindow.alphaValue = 0
+                if options.verifyTimeTabs { backingWindow.hidesOnDeactivate = false }
                 backingWindow.orderBack(nil)
                 backingWindow.makeKey()
                 model.popoverIsOpen = true
@@ -117,9 +120,8 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
                     if options.verifyBackNavigation {
                         try await UITestOptions.verifyBackNavigation(in: backingWindow, model: model)
                     }
-                    if options.verifyTimeTabs {
-                        try await Task.sleep(for: .milliseconds(150))
-                        try await UITestOptions.verifyTimeTabs(in: backingWindow, view: host.view)
+                    if let timeBandFixture {
+                        try await UITestOptions.verifyTimeTabs(in: backingWindow, view: host.view, fixture: timeBandFixture)
                     }
                     #if DEBUG
                     if options.verifyAccountSettings {

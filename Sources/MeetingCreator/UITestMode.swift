@@ -47,6 +47,7 @@ enum SentenceFixture: String, CaseIterable {
 struct UITestOptions {
     var sentenceFixture: SentenceFixture?
     var recognitionFixture: RecognitionFixture.Mode?
+    var jevCard: RecognitionFixture.JevCard?
     var timeFixture: TimeFixture?
     var presetFixture: PresetFixture?
     var filled = false
@@ -67,6 +68,11 @@ struct UITestOptions {
         var arguments = arguments
         while let option = arguments.popFirst() {
             switch option {
+            case "--ui-test-jev-card":
+                guard let value = arguments.popFirst(), let mode = RecognitionFixture.JevCard(rawValue: value) else {
+                    throw MeetingError.message("Choose empty, saved, connected or failed for --ui-test-jev-card.")
+                }
+                jevCard = mode
             case "--ui-test-analysis":
                 guard let value = arguments.popFirst(), let mode = RecognitionFixture.Mode(rawValue: value) else {
                     throw MeetingError.message("Choose \(RecognitionFixture.Mode.allCases.map(\.rawValue).joined(separator: ", ")) for --ui-test-analysis.")
@@ -106,7 +112,7 @@ struct UITestOptions {
                 timeFixture = .normal
             case "--ui-test-settings":
                 guard let value = arguments.popFirst(), let tab = SettingsTab(rawValue: value) else {
-                    throw MeetingError.message("Choose recognition, meetings, updates, mcp, or app for --ui-test-settings.")
+                    throw MeetingError.message("Choose app, recognition, meetings or mcp for --ui-test-settings.")
                 }
                 settingsTab = tab
             case "--ui-test-sign-out-confirmation":

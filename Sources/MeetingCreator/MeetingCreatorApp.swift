@@ -27,6 +27,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         else if testOptions?.showPresets == true { model.page = .presets }
         model.confirmingSignOut = testOptions?.confirmSignOut == true
         model.recognitionFixture = testOptions?.recognitionFixture
+        if let jevCard = testOptions?.jevCard { model.useJevFixture(jevCard) }
     }
 
     static func main() {
@@ -289,7 +290,7 @@ private struct MenuPanel: View {
         self.model = model
         self.updater = updater
         sentenceFixture = options?.sentenceFixture
-        _tab = State(initialValue: options?.settingsTab ?? .recognition)
+        _tab = State(initialValue: options?.settingsTab ?? .app)
     }
 
     private var page: MenuPage { model.page }

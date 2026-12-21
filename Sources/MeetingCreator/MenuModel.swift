@@ -55,7 +55,11 @@ final class MenuModel {
     private var discovery: Task<Void, Never>?
     private var jevKey: String?
     private(set) var warmClaude: WarmClaude?
-    var hasJevKey: Bool { jevKey != nil || recognitionFixture != nil }
+    private(set) var jevKeyReadError: String?
+    private(set) var jevConnection: JevConnection?
+    var jevKeySuffix: String? {
+        jevKey.map { $0.count > 4 ? String($0.suffix(4)) : "••••" }
+    }
     var recognitionFixture: RecognitionFixture.Mode?
 
     var claudeStatus: String {
@@ -103,7 +107,50 @@ final class MenuModel {
         warmClaude?.shutdown()
     }
 
-    func refreshJevKey() throws { if !isFixture { jevKey = try RecognitionPreferences.readKey() } }
+    enum JevConnection: Equatable {
+        case checking, connected(Date), failed(String)
+    }
+
+    func useJevFixture(_ mode: RecognitionFixture.JevCard) {
+        guard isFixture else { return }
+        jevKey = mode == .empty ? nil : "fixture-jev-abcd"
+        switch mode {
+        case .empty, .saved: jevConnection = nil
+        case .connected: jevConnection = .connected(Date(timeIntervalSince1970: 1_798_033_200))
+        case .failed: jevConnection = .failed("Jev hat den Schlüssel abgelehnt. Prüfe oder ersetze ihn.")
+        }
+    }
+
+    func saveJevKey(_ key: String) throws {
+        guard !isFixture else { return }
+        try RecognitionPreferences.saveKey(key)
+        jevKey = try RecognitionPreferences.readKey()
+        guard jevKey == key else { throw MeetingError.message("Der Jev-Schlüssel konnte nicht bestätigt werden.") }
+        jevKeyReadError = nil
+        jevConnection = nil
+    }
+
+    func removeJevKey() throws {
+        guard !isFixture else { return }
+        try RecognitionPreferences.deleteKey()
+        jevKey = nil
+        jevKeyReadError = nil
+        jevConnection = nil
+    }
+
+    func checkJevConnection() async {
+        guard !isFixture, let key = jevKey, jevConnection != .checking else { return }
+        jevConnection = .checking
+        do {
+            try await JevRecognition(key: key).checkConnection()
+            if key == jevKey { jevConnection = .connected(.now) }
+        } catch is CancellationError {
+            if key == jevKey { jevConnection = nil }
+        } catch {
+            if key == jevKey { jevConnection = .failed((error as? MeetingError)?.localizedDescription
+                                                      ?? "Die Verbindung zu Jev ist fehlgeschlagen.") }
+        }
+    }
 
     func jevAnalyzer() -> JevRecognition? {
         guard recognitionOptions.jevEnabled, let jevKey else { return nil }
@@ -140,7 +187,8 @@ final class MenuModel {
             timeBandViewport = TimeBandViewport(start: defaults.object(forKey: Self.timeBandStartKey) as? Int ?? TimeBandViewport.standard.start,
                                                 hours: defaults.object(forKey: Self.timeBandHoursKey) as? Int ?? TimeBandViewport.standard.hours)
             recognitionOptions = RecognitionPreferences.options
-            try? refreshJevKey()
+            do { jevKey = try RecognitionPreferences.readKey() }
+            catch { jevKeyReadError = error.localizedDescription }
             discoverInBackground()
         }
         do {

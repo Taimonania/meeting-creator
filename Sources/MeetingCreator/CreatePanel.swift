@@ -56,7 +56,7 @@ struct CreatePanel: View {
     private var week: DateInterval { calendar.dateInterval(of: .weekOfYear, for: weekDay)! }
     private var time: InvitationTime { InvitationTime(start: draft.minutes, duration: draft.duration) }
 
-    init(model: MenuModel, sentenceFixture: SentenceFixture? = nil) {
+    init(model: MenuModel, sentenceFixture: SentenceFixture? = nil, attendeeFixture: AttendeeSummaryFixture? = nil) {
         self.model = model
         let context = MeetingSentence()
         let today = context.calendar.startOfDay(for: context.now)
@@ -86,6 +86,9 @@ struct CreatePanel: View {
                     draft.selection.setExcluded(jonas, true)
                 }
             }
+        }
+        if let attendeeFixture {
+            draft.selection = attendeeFixture.selection(group: model.presets.first { $0.name == "Team Alle" })
         }
         let pendingFixture = model.recognitionFixture == .waiting || model.recognitionFixture == .running
         _draft = State(initialValue: pendingFixture ? SentenceResolution(day: today, recording: model.recordNewMeetings) : draft)
@@ -309,9 +312,9 @@ struct CreatePanel: View {
                     .accessibilityIdentifier("meeting.summary.time")
             }
             if !people.isEmpty {
-                HStack(spacing: 7) {
+                HStack(alignment: .top, spacing: 7) {
                     InviteAvatars(people: people)
-                    Text(attendeeSummary(people)).lineLimit(1)
+                    AttendeeSummaryText(summary: AttendeeSummary(draft.selection))
                         .accessibilityIdentifier("meeting.summary.people")
                 }
                 .foregroundStyle(.secondary)
@@ -401,27 +404,6 @@ struct CreatePanel: View {
         .buttonStyle(.plain)
         .background(Color.accentColor.opacity(0.10), in: Capsule())
         .overlay { Capsule().strokeBorder(Color.accentColor.opacity(0.3)).allowsHitTesting(false) }
-    }
-
-    private func attendeeSummary(_ people: [Person]) -> String {
-        let selection = draft.selection
-        for chip in selection.chips {
-            guard case .preset(let preset) = chip else { continue }
-            let included = Set(preset.people.filter { !selection.isExcluded($0) }.map(\.id))
-            guard !included.isEmpty else { continue }
-            let rest = people.filter { !included.contains($0.id) }.count
-            return "mit \(preset.name) (\(included.count))" + others(rest)
-        }
-        guard let first = people.first else { return "Nur für dich" }
-        return "mit \(first.name)" + others(people.count - 1)
-    }
-
-    private func others(_ count: Int) -> String {
-        switch count {
-        case 0: ""
-        case 1: " und einer weiteren Person"
-        default: " und \(count) weiteren"
-        }
     }
 
     private var sendButton: some View {

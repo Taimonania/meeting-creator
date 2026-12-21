@@ -529,6 +529,31 @@ private struct UnavailableSendStyle: ButtonStyle {
 }
 
 
+struct AttendeeSummaryText: View {
+    let summary: AttendeeSummary
+    @State private var width: CGFloat?
+
+    var body: some View {
+        let font = NSFont.preferredFont(forTextStyle: .callout, options: [:])
+        let text = width.map { width in
+            let bounds = CGSize(width: max(1, width), height: CGFloat.greatestFiniteMagnitude)
+            let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+            let attributes: [NSAttributedString.Key: Any] = [.font: font]
+            let limit = ("A\nA" as NSString).boundingRect(with: bounds, options: options, attributes: attributes).height
+            return summary.fitting { candidate in
+                let size = (candidate as NSString).boundingRect(with: bounds, options: options, attributes: attributes).size
+                return size.height <= limit && size.width <= bounds.width
+            }
+        } ?? summary.fullText
+        Text(verbatim: text)
+            .font(Font(font))
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+            .accessibilityLabel(summary.fullText)
+    }
+}
+
 struct InviteAvatars: View {
     let people: [Person]
 

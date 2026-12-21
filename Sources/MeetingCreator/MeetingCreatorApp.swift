@@ -267,6 +267,7 @@ private struct MenuPanel: View {
 
     @Bindable var model: MenuModel
     let updater: SPUStandardUpdaterController?
+    let sentenceFixture: SentenceFixture?
     @State private var tab: SettingsTab
     @State private var contentHeight: CGFloat?
     @State private var footerHeight: CGFloat = 58
@@ -275,6 +276,7 @@ private struct MenuPanel: View {
     init(model: MenuModel, updater: SPUStandardUpdaterController?, options: UITestOptions?) {
         self.model = model
         self.updater = updater
+        sentenceFixture = options?.sentenceFixture
         _tab = State(initialValue: options?.settingsTab ?? .recognition)
     }
 
@@ -356,7 +358,7 @@ private struct MenuPanel: View {
             header
             ZStack(alignment: .topLeading) {
                 if model.username != nil {
-                    CreatePanel(model: model)
+                    CreatePanel(model: model, sentenceFixture: sentenceFixture)
                         .frame(height: page == .meeting ? nil : 0)
                         .clipped()
                         .opacity(page == .meeting ? 1 : 0)

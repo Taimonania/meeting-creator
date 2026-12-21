@@ -93,8 +93,6 @@ struct RecognitionSettings: View {
     @State private var editingKey = false
     @FocusState private var keyFocused: Bool
     private var trimmedKey: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
-    @State private var checking = false
-    @State private var connection: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
@@ -102,11 +100,10 @@ struct RecognitionSettings: View {
                 Toggle("Schnelle Analyse erlauben", isOn: $model.recognitionOptions.jevEnabled)
                     .toggleStyle(.switch).controlSize(.small)
                     .accessibilityIdentifier("recognition.jev.enabled")
-                if let suffix = model.jevKeySuffix {
-                    Label("Schlüssel gespeichert · …\(suffix)", systemImage: "checkmark.circle")
-                        .foregroundStyle(.green)
-                        .accessibilityIdentifier("recognition.jev.saved")
-                    HStack {
+                ProviderStatus(access: model.jevAccess, connection: model.jevConnection,
+                               statusID: "recognition.jev.saved", checkID: "recognition.jev.check",
+                               canCheck: model.jevKeySuffix != nil, check: checkJev) {
+                    if model.jevKeySuffix != nil {
                         Button("Ändern") {
                             jevError = nil
                             editingKey = true
@@ -115,10 +112,6 @@ struct RecognitionSettings: View {
                         .disabled(editingKey || model.jevConnection == .checking)
                         Button("Entfernen", action: removeKey)
                             .disabled(model.jevConnection == .checking)
-                        Spacer()
-                        Button("Verbindung prüfen", action: checkJev)
-                            .disabled(model.jevConnection == .checking)
-                            .accessibilityIdentifier("recognition.jev.check")
                     }
                 }
                 if model.jevKeySuffix == nil || editingKey {
@@ -134,49 +127,17 @@ struct RecognitionSettings: View {
                             .disabled(trimmedKey.isEmpty || model.jevConnection == .checking)
                     }
                 }
-                switch model.jevConnection {
-                case .checking:
-                    HStack(spacing: 5) {
-                        ProgressView().controlSize(.small)
-                        Text("Verbindung wird geprüft …").foregroundStyle(.secondary)
-                    }
-                case .connected(let time):
-                    Label("Verbunden · \(time.formatted(AppIdentity.timestampStyle))", systemImage: "checkmark.circle")
-                        .foregroundStyle(.green)
-                        .help("Prüft den Zugriff auf den Modellkatalog. Der Katalog zeigt keinen Kontostand an.")
-                case .failed(let reason):
-                    Label(reason, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                case nil: EmptyView()
-                }
-                if let error = jevError ?? model.jevKeyReadError {
-                    Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                if let jevError {
+                    Label(jevError, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
                 }
             }
             group("Ausführliche Analyse · Claude Code", image: "magnifyingglass") {
-                Text(model.claudeStatus)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("recognition.claude.status")
-                HStack {
-                    Text("Modell · Haiku").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Verbindung prüfen") {
-                        checking = true
-                        Task {
-                            await model.discoverRecognition()
-                            if let claude = model.warmClaude {
-                                do {
-                                    _ = try await claude.analyze("Demo morgen um 13:15", context: MeetingSentence(),
-                                                                 catalog: RecognitionCatalog(presets: []))
-                                    connection = "Verbindung bereit."
-                                } catch { connection = "Claude Code konnte den Testsatz nicht auswerten." }
-                            } else { connection = model.claudeStatus }
-                            checking = false
-                        }
-                    }
-                    .disabled(checking)
-                    .accessibilityIdentifier("recognition.claude.check")
+                ProviderStatus(access: model.claudeAccess, connection: model.claudeConnection,
+                               statusID: "recognition.claude.status", checkID: "recognition.claude.check",
+                               canCheck: true, check: { Task { await model.checkClaudeConnection() } }) {
+                    EmptyView()
                 }
-                if let connection { Text(connection).foregroundStyle(.secondary) }
+                Text("Modell · Haiku").foregroundStyle(.secondary)
             }
             group("Apple Intelligence (Notlösung, ungenau)", image: "exclamationmark.triangle") {
                 Text("Nur wenn Claude Code nicht verfügbar ist.")
@@ -225,5 +186,60 @@ struct RecognitionSettings: View {
     private func checkJev() {
         jevError = nil
         Task { await model.checkJevConnection() }
+    }
+}
+
+private struct ProviderStatus<Actions: View>: View {
+    let access: MenuModel.ProviderAccess
+    let connection: MenuModel.ProviderConnection?
+    let statusID: String
+    let checkID: String
+    let canCheck: Bool
+    let check: () -> Void
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Group {
+                switch access {
+                case .ready(let message): status(message, success: true)
+                case .warning(let message): status(message, success: false)
+                case .checking: checking("Anmeldung wird geprüft …")
+                }
+            }
+            .accessibilityIdentifier(statusID)
+
+            switch connection {
+            case .checking:
+                checking("Prüfe …")
+            case .connected(let time):
+                status("Verbunden · \(time.formatted(AppIdentity.timestampStyle))", success: true)
+            case .failed(let reason):
+                status(reason, success: false)
+            case nil:
+                EmptyView()
+            }
+
+            HStack {
+                actions()
+                Spacer()
+                Button("Verbindung prüfen", action: check)
+                    .disabled(!canCheck || connection == .checking)
+                    .accessibilityIdentifier(checkID)
+            }
+        }
+    }
+
+    private func checking(_ message: String) -> some View {
+        HStack(spacing: 5) {
+            ProgressView().controlSize(.small)
+            Text(message).foregroundStyle(.secondary)
+        }
+    }
+
+    private func status(_ message: String, success: Bool) -> some View {
+        Label(message, systemImage: success ? "checkmark.circle" : "exclamationmark.circle")
+            .foregroundStyle(success ? Color.green : .orange)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }

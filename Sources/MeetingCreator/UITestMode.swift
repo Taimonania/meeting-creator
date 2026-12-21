@@ -71,7 +71,7 @@ struct UITestOptions {
             switch option {
             case "--ui-test-jev-card":
                 guard let value = arguments.popFirst(), let mode = RecognitionFixture.JevCard(rawValue: value) else {
-                    throw MeetingError.message("Choose empty, saved, connected or failed for --ui-test-jev-card.")
+                    throw MeetingError.message("Choose empty, saved, checking, connected or failed for --ui-test-jev-card.")
                 }
                 jevCard = mode
             case "--ui-test-analysis":

@@ -3,7 +3,7 @@ import MeetingCore
 
 enum RecognitionFixture {
     enum JevCard: String {
-        case empty, saved, connected, failed
+        case empty, saved, checking, connected, failed
     }
 
     #if DEBUG

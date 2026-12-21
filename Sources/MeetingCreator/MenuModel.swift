@@ -56,18 +56,29 @@ final class MenuModel {
     private var jevKey: String?
     private(set) var warmClaude: WarmClaude?
     private(set) var jevKeyReadError: String?
-    private(set) var jevConnection: JevConnection?
+    private(set) var jevConnection: ProviderConnection?
+    private(set) var claudeConnection: ProviderConnection?
+    private var providerFixture: RecognitionFixture.JevCard?
     var jevKeySuffix: String? {
         jevKey.map { $0.count > 4 ? String($0.suffix(4)) : "••••" }
     }
     var recognitionFixture: RecognitionFixture.Mode?
 
-    var claudeStatus: String {
-        if isFixture { return "Angemeldet als alex@example.invalid" }
-        if discovery != nil { return "Anmeldung wird geprüft …" }
-        if claudeExecutable == nil { return "Claude Code installieren und anmelden." }
-        guard let claudeLogin, claudeLogin.usesSubscription else { return "In Claude Code anmelden." }
-        return claudeLogin.email.map { "Angemeldet als \($0)" } ?? "Angemeldet"
+    var claudeAccess: ProviderAccess {
+        if isFixture {
+            return providerFixture == .empty ? .warning("In Claude Code anmelden.")
+                : .ready("Angemeldet als alex@example.invalid")
+        }
+        if discovery != nil && claudeConnection != .checking { return .checking }
+        if claudeExecutable == nil { return .warning("Claude Code installieren und anmelden.") }
+        guard let claudeLogin, claudeLogin.usesSubscription else { return .warning("In Claude Code anmelden.") }
+        return .ready(claudeLogin.email.map { "Angemeldet als \($0)" } ?? "Angemeldet")
+    }
+
+    var jevAccess: ProviderAccess {
+        if let jevKeyReadError { return .warning(jevKeyReadError) }
+        guard let jevKeySuffix else { return .warning("Kein Jev-Schlüssel gespeichert.") }
+        return .ready("Schlüssel gespeichert · …\(jevKeySuffix)")
     }
 
     func waitForRecognition() async { await discovery?.value }
@@ -107,17 +118,52 @@ final class MenuModel {
         warmClaude?.shutdown()
     }
 
-    enum JevConnection: Equatable {
+    enum ProviderAccess {
+        case ready(String), warning(String), checking
+    }
+
+    enum ProviderConnection: Equatable {
         case checking, connected(Date), failed(String)
     }
 
-    func useJevFixture(_ mode: RecognitionFixture.JevCard) {
+    func useProviderFixture(_ mode: RecognitionFixture.JevCard) {
         guard isFixture else { return }
+        providerFixture = mode
         jevKey = mode == .empty ? nil : "fixture-jev-abcd"
         switch mode {
-        case .empty, .saved: jevConnection = nil
-        case .connected: jevConnection = .connected(Date(timeIntervalSince1970: 1_798_033_200))
-        case .failed: jevConnection = .failed("Jev hat den Schlüssel abgelehnt. Prüfe oder ersetze ihn.")
+        case .empty, .saved:
+            break
+        case .checking:
+            jevConnection = .checking
+            claudeConnection = .checking
+        case .connected:
+            let time = Date(timeIntervalSince1970: 1_797_854_340)
+            jevConnection = .connected(time)
+            claudeConnection = .connected(time)
+        case .failed:
+            jevConnection = .failed("Jev hat den Schlüssel abgelehnt. Prüfe oder ersetze ihn.")
+            claudeConnection = .failed("Claude Code konnte den Testsatz nicht auswerten. Versuche es erneut.")
+        }
+    }
+
+    func checkClaudeConnection() async {
+        guard !isFixture, claudeConnection != .checking else { return }
+        claudeConnection = .checking
+        if let discovery { await discovery.value }
+        else { await discoverRecognition() }
+        guard let claude = warmClaude else {
+            if case .warning(let reason) = claudeAccess { claudeConnection = .failed(reason) }
+            else { claudeConnection = .failed("Claude Code ist nicht bereit.") }
+            return
+        }
+        do {
+            _ = try await claude.analyze("Demo morgen um 13:15", context: MeetingSentence(),
+                                         catalog: RecognitionCatalog(presets: []))
+            claudeConnection = .connected(.now)
+        } catch is CancellationError {
+            claudeConnection = nil
+        } catch {
+            claudeConnection = .failed("Claude Code konnte den Testsatz nicht auswerten. Versuche es erneut.")
         }
     }
 

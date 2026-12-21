@@ -27,7 +27,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         else if testOptions?.showPresets == true { model.page = .presets }
         model.confirmingSignOut = testOptions?.confirmSignOut == true
         model.recognitionFixture = testOptions?.recognitionFixture
-        if let jevCard = testOptions?.jevCard { model.useJevFixture(jevCard) }
+        if let jevCard = testOptions?.jevCard { model.useProviderFixture(jevCard) }
     }
 
     static func main() {

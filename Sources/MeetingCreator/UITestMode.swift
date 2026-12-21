@@ -248,7 +248,10 @@ struct UITestOptions {
             try await verifySentenceField(sentence, in: window, view: view)
             window.selectKeyView(following: sentence.editor)
             model.openCount += 1
-            try await Task.sleep(for: .milliseconds(50))
+            let deadline = ContinuousClock.now + .seconds(1)
+            while window.firstResponder !== sentence.editor, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             guard window.firstResponder === sentence.editor else {
                 throw MeetingError.message("The sentence should regain focus when the composer reopens.")
             }

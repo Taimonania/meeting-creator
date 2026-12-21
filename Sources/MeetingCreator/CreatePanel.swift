@@ -518,7 +518,8 @@ struct CreatePanel: View {
     }
 
     private var scheduleSummary: String {
-        let date = inviteDate(draft.day, "EE d. MMM", calendar: calendar)
+        let style = AppIdentity.dateStyle(calendar: calendar).weekday(.abbreviated).day().month(.abbreviated)
+        let date = draft.day.formatted(style)
         let relative = context.dayLabel(draft.day)
         let day = ["heute", "morgen", "übermorgen"].contains(relative)
             ? "\(relative.capitalized), \(date)" : date

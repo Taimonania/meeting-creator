@@ -2,15 +2,6 @@ import AppKit
 import MeetingCore
 import SwiftUI
 
-func inviteDate(_ date: Date, _ format: String, calendar: Calendar) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "de_DE")
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = format
-    return formatter.string(from: date)
-}
-
 struct WeekStrip: View {
     let calendar: Calendar
     let today: Date
@@ -54,8 +45,11 @@ struct WeekStrip: View {
 
     private var range: String {
         let last = calendar.date(byAdding: .day, value: -1, to: week.end) ?? week.start
-        let firstFormat = calendar.isDate(week.start, equalTo: last, toGranularity: .month) ? "d." : "d. MMM"
-        return "\(inviteDate(week.start, firstFormat, calendar: calendar)) bis \(inviteDate(last, "d. MMM", calendar: calendar))"
+        let style = AppIdentity.dateStyle(calendar: calendar)
+        let shortDate = style.day().month(.abbreviated)
+        let first = calendar.isDate(week.start, equalTo: last, toGranularity: .month)
+            ? "\(week.start.formatted(style.day()))." : week.start.formatted(shortDate)
+        return "\(first) bis \(last.formatted(shortDate))"
     }
 
     private func arrow(_ delta: Int, _ icon: String, _ label: String, _ id: String) -> some View {
@@ -77,11 +71,12 @@ private struct DayTile: View {
     let choose: () -> Void
 
     var body: some View {
+        let style = AppIdentity.dateStyle(calendar: calendar)
         Button(action: choose) {
             VStack(spacing: 1) {
-                Text(inviteDate(day, "EE", calendar: calendar).trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+                Text(day.formatted(style.weekday(.abbreviated)).trimmingCharacters(in: CharacterSet(charactersIn: ".")))
                     .font(.system(size: 10, weight: .medium))
-                Text(inviteDate(day, "d", calendar: calendar))
+                Text(day.formatted(style.day()))
                     .font(.system(size: 16, weight: .semibold)).monospacedDigit()
                 Text(relative ?? " ").font(.system(size: 8))
                     .lineLimit(1).minimumScaleFactor(0.65)
@@ -97,7 +92,7 @@ private struct DayTile: View {
         .buttonStyle(.plain)
         .opacity(past ? 0.42 : 1)
         .disabled(past)
-        .accessibilityLabel(inviteDate(day, "EEEE, d. MMMM", calendar: calendar))
+        .accessibilityLabel(day.formatted(style.weekday(.wide).day().month(.wide)))
         .accessibilityValue([relative, selected ? "Ausgewählt" : nil, busy ? "Termine vorhanden" : nil]
             .compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? .isSelected : [])

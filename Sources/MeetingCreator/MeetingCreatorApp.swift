@@ -76,6 +76,7 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         // Own the popover size so it can shrink when the visible SwiftUI content changes.
         updatePopoverHeight(on: NSScreen.main)
         let panel = MenuPanel(model: model, updater: updater, options: testOptions)
+            .environment(\.locale, AppIdentity.locale)
             .frame(width: MenuPanel.width)
             .fixedSize(horizontal: false, vertical: true)
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self] height in
@@ -86,13 +87,14 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
         let size = host.sizeThatFits(in: CGSize(width: MenuPanel.width, height: CGFloat.greatestFiniteMagnitude))
         if let options = testOptions, options.snapshotOnly || options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs || options.verifyAutomaticUpdateIdle {
             let frame = NSRect(origin: .zero, size: size)
-            let keyboardFixture = options.verifyAccounts || options.verifyEditShortcuts || options.verifyBackNavigation || options.verifyTimeTabs
+            let keyboardFixture = options.activeSnapshot || options.verifyAccounts || options.verifyEditShortcuts ||
+                options.verifyBackNavigation || options.verifyTimeTabs
             let style: NSWindow.StyleMask = keyboardFixture ? [.titled, .nonactivatingPanel] : .borderless
             let backingWindow = FixtureWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
             backingWindow.contentViewController = host
             backingWindow.setContentSize(size)
             host.view.frame = frame
-            // The edit test exercises AppKit in-process even when the test status item is hidden by the system.
+            // A hidden non-activating panel can become key for keyboard tests and native control rendering.
             if keyboardFixture {
                 backingWindow.alphaValue = 0
                 backingWindow.orderBack(nil)
@@ -132,6 +134,12 @@ final class MeetingCreatorApp: NSObject, NSApplicationDelegate, NSPopoverDelegat
                     }
                     #endif
                     if let file = options.screenshot {
+                        if options.activeSnapshot {
+                            try await Task.sleep(for: .milliseconds(150))
+                            guard backingWindow.isKeyWindow else {
+                                throw MeetingError.message("The fixture window could not become key for the snapshot.")
+                            }
+                        }
                         let measured = host.sizeThatFits(in: CGSize(width: MenuPanel.width, height: CGFloat.greatestFiniteMagnitude))
                         backingWindow.setContentSize(measured)
                         try UITestOptions.capture(host.view, to: file)

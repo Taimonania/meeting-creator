@@ -480,31 +480,24 @@ private struct AboutApp: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        Button {
-            NSApp.orderFrontStandardAboutPanel(options: [.applicationIcon: icon])
-        } label: {
-            HStack(spacing: 10) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 38, height: 38)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Über \(AppIdentity.name)").fontWeight(.semibold)
-                    Text("Version \(AppIdentity.version)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("settings.version")
-                }
-                Spacer()
-                Image(systemName: "info.circle").foregroundStyle(.secondary)
+        HStack(spacing: 10) {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 38, height: 38)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Über \(AppIdentity.name)").fontWeight(.semibold)
+                Text("Version \(AppIdentity.version)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("settings.version")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            Spacer()
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
         .accessibilityIdentifier("settings.about")
     }
 

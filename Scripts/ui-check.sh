@@ -225,6 +225,7 @@ if $ax_available; then
     verify --on settings.record-default --exists
     press settings.tab.updates
     verify --on settings.automatic-updates --exists
+    verify --on settings.automatic-install --exists
     verify --on settings.check-for-updates --exists
     press settings.tab.mcp
     verify --on settings.mcp-config --exists
